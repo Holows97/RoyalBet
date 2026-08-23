@@ -1,0 +1,16 @@
+{
+  "movimientos": [
+    {
+      "fecha": "2026-08-23 19:17:03",
+      "tipo": "fondo",
+      "origen_id": "7470037078",
+      "origen_nombre": "Neith07",
+      "destino_id": "7470037078",
+      "destino_nombre": "Neith07",
+      "monto": 1587,
+      "detalle": "Fondo acreditado por Neith07",
+      "descuento_saldo": 0,
+      "descuento_fondo": 0
+    }
+  ]
+}
