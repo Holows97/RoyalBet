@@ -1,0 +1,30 @@
+# ===== SEGURIDAD =====
+*.signal
+.env
+
+# ===== DATOS DEL BOT (no subas la info de usuarios) =====
+data/
+log/
+
+# ===== ARCHIVOS DE PYTHON =====
+__pycache__/
+*.pid
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+
+# ===== EDITORES / SISTEMA =====
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bat
+*.sh
