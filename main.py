@@ -208,12 +208,19 @@ def main():
             logger.error(f"❌ Error configurando webhook: {e}")
             sys.exit(1)
         # Iniciar servidor webhook
-        app.run_webhook(
-            listen="0.0.0.0",
-            port=PORT,
-            url_path=TOKEN,
-            webhook_url=WEBHOOK_URL
-        )
+        
+        if WEBHOOK_URL:
+            logger.info(f"🌐 Iniciando con webhook en {WEBHOOK_URL}")
+               webhook_full_url = f"{WEBHOOK_URL}/{TOKEN}"
+    
+            app.run_webhook(
+                listen="0.0.0.0",
+                port=PORT,
+                url_path=TOKEN,
+                webhook_url=webhook_full_url
+            )
+     
+        
     else:
         logger.info("📡 Iniciando con polling (sin webhook)")
         intentos = 0
