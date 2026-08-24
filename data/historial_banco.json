@@ -1,6 +1,18 @@
 {
   "movimientos": [
     {
+      "fecha": "2026-08-24 20:34:39",
+      "tipo": "compra",
+      "origen_id": "1196575284",
+      "origen_nombre": "Hollow97",
+      "destino_id": "7470037078",
+      "destino_nombre": "Neit07",
+      "monto": 50,
+      "detalle": "Compra confirmada por Hollow97",
+      "descuento_saldo": 50,
+      "descuento_fondo": 0
+    },
+    {
       "fecha": "2026-08-23 19:17:03",
       "tipo": "fondo",
       "origen_id": "7470037078",
