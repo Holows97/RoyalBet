@@ -1,3 +1,17 @@
 {
-  "solicitudes": []
+  "solicitudes": [
+    {
+      "id": "compra_1787603536_5367",
+      "usuario_id": "7470037078",
+      "usuario_nombre": "Neit07",
+      "monto_fichas": 50,
+      "estado": "pendiente",
+      "admin_asignado": null,
+      "fecha_solicitud": "2026-08-24 20:32:16",
+      "tarjeta_usuario": "9205069993814291",
+      "telefono_usuario": "58631855",
+      "foto_id": null,
+      "fecha_confirmacion": null
+    }
+  ]
 }
