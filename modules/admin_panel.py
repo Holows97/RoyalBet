@@ -1,7 +1,5 @@
 # modules/admin_panel.py
 import logging
-import os
-import json
 from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
@@ -21,30 +19,20 @@ from database import (
     actualizar_solicitud_cambio,
     obtener_todos_usuarios,
     eliminar_perfil,
-    eliminar_solicitudes_usuario
+    eliminar_solicitudes_usuario,
+    cargar_historial_compras,
+    cargar_historial_retiros
 )
-from config import DATA_DIR
 from modules import retiros, compras, banco
 
 logger = logging.getLogger(__name__)
 
-# ========== HISTORIAL DE COMPRAS ==========
-HISTORIAL_FILE = "historial_compras.json"
-RUTA_HISTORIAL = os.path.join(DATA_DIR, HISTORIAL_FILE)
-
-def obtener_historial():
-    if os.path.exists(RUTA_HISTORIAL):
-        with open(RUTA_HISTORIAL, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {"registros": []}
-
-def guardar_historial(data):
-    with open(RUTA_HISTORIAL, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
-
 # ========== ESTADOS PARA CONFIGURACIÓN ==========
 CONFIG_TARJETA = 200
 CONFIG_TELEFONO = 201
+
+# ========== ESTADO PARA AGREGAR ADMIN POR ID ==========
+ESPERANDO_ID_ADMIN = 210
 
 # ========== AUXILIARES ==========
 def obtener_username(user_id, perfil=None):
@@ -53,9 +41,17 @@ def obtener_username(user_id, perfil=None):
     return perfil.get("telegram_username", f"Usuario_{user_id}") if perfil else f"Usuario_{user_id}"
 
 async def cancelar_config_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fallback: vuelve al panel principal."""
+    query = update.callback_query
+    if query:
+        await query.answer()
+    # Delegar en mostrar_panel_admin (maneja tanto query como mensaje)
+    await mostrar_panel_admin(update, context)
     return ConversationHandler.END
 
 async def volver_admin_config(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fallback: vuelve al panel principal."""
+    await mostrar_panel_admin(update, context)
     return ConversationHandler.END
 
 # ========== PANEL PRINCIPAL ==========
@@ -63,7 +59,10 @@ async def mostrar_panel_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         query = update.callback_query
         if query:
-            await query.answer()
+            try:
+                await query.answer()
+            except Exception:
+                pass
             user_id = str(query.from_user.id)
             edit_func = query.edit_message_text
         else:
@@ -132,9 +131,12 @@ async def mostrar_panel_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
     except Exception as e:
         logger.error(f"❌ Error en mostrar_panel_admin: {e}")
         if update.callback_query:
-            await update.callback_query.edit_message_text(f"❌ Error interno: {str(e)[:200]}")
+            try:
+                await update.callback_query.edit_message_text(f"❌ Error interno: {str(e)[:200]}")
+            except Exception:
+                pass
 
-# ========== GESTIÓN DE USUARIOS (NUEVO DISEÑO) ==========
+# ========== GESTIÓN DE USUARIOS ==========
 async def gestionar_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -183,7 +185,6 @@ async def gestionar_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"   📱 Teléfono: {telefono}\n\n"
         )
 
-    # Navegación
     nav = []
     if pagina > 0:
         nav.append(InlineKeyboardButton("⬅️ Anterior", callback_data=f"admin_usuarios_page:{pagina-1}"))
@@ -192,7 +193,6 @@ async def gestionar_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if nav:
         teclado.append(nav)
 
-    # Botones principales
     teclado.append([
         InlineKeyboardButton("➕ Agregar administrador", callback_data="admin_agregar_list"),
         InlineKeyboardButton("❌ Eliminar/Quitar admin", callback_data="admin_eliminar_list")
@@ -221,7 +221,6 @@ async def admin_agregar_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     todos = obtener_todos_usuarios()
     admins = obtener_admins()
-    # Filtrar usuarios que NO son administradores
     usuarios = [u for u in todos if str(u.get("telegram_id")) not in admins]
 
     if not usuarios:
@@ -249,7 +248,6 @@ async def admin_agregar_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
         mensaje += f"{i}. {nombre} (@{username}) [ID: <code>{user_id}</code>]\n"
         teclado.append([InlineKeyboardButton(f"➕ Agregar a {username}", callback_data=f"admin_agregar_admin_{user_id}")])
 
-    # Navegación
     nav = []
     if pagina > 0:
         nav.append(InlineKeyboardButton("⬅️ Anterior", callback_data=f"admin_agregar_page:{pagina-1}"))
@@ -258,7 +256,6 @@ async def admin_agregar_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if nav:
         teclado.append(nav)
 
-    # Botón para agregar por ID (opcional)
     teclado.append([InlineKeyboardButton("➕ Agregar por ID", callback_data="admin_agregar_por_id")])
     teclado.append([InlineKeyboardButton("🔙 Volver a gestión de usuarios", callback_data="admin_gestionar_usuarios")])
 
@@ -272,14 +269,16 @@ async def admin_agregar_page(update: Update, context: ContextTypes.DEFAULT_TYPE)
     context.user_data['admin_agregar_pagina'] = pagina
     await admin_agregar_list(update, context)
 
+# ========== AGREGAR ADMIN POR ID (ahora es entry point de un ConversationHandler) ==========
 async def admin_agregar_por_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Inicia el flujo de agregar admin por ID. Ahora es entry point de un ConversationHandler."""
     query = update.callback_query
     await query.answer()
     admin_id = str(query.from_user.id)
 
     if not es_admin(admin_id):
         await query.answer("❌ No tienes permisos.", show_alert=True)
-        return
+        return ConversationHandler.END
 
     texto = (
         "➕ <b>AGREGAR ADMINISTRADOR POR ID</b>\n\n"
@@ -287,45 +286,50 @@ async def admin_agregar_por_id(update: Update, context: ContextTypes.DEFAULT_TYP
         "El usuario debe estar registrado en el bot.\n\n"
         "Escribe el ID o /cancelar para cancelar."
     )
-    context.user_data['esperando_admin_id'] = True
-    await query.edit_message_text(texto, parse_mode="HTML",
-                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancelar", callback_data="admin_agregar_list")]]))
+    await query.edit_message_text(
+        texto,
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancelar", callback_data="admin_agregar_list")]])
+    )
+    return ESPERANDO_ID_ADMIN
 
 async def recibir_id_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Recibe el ID por mensaje. Ya no depende de esperando_admin_id."""
     user_id = str(update.effective_user.id)
     if not es_admin(user_id):
         await update.message.reply_text("❌ No tienes permisos.")
-        return
+        return ConversationHandler.END
 
-    if context.user_data.get('esperando_admin_id'):
-        nuevo_id = update.message.text.strip()
-        if not nuevo_id.isdigit():
-            await update.message.reply_text("❌ El ID debe ser un número. Inténtalo de nuevo o /cancelar.")
-            return
+    nuevo_id = update.message.text.strip()
+    if not nuevo_id.isdigit():
+        await update.message.reply_text("❌ El ID debe ser un número. Inténtalo de nuevo o /cancelar.")
+        return ESPERANDO_ID_ADMIN
 
-        perfil = obtener_perfil(nuevo_id)
-        if not perfil:
-            await update.message.reply_text("❌ Ese usuario no está registrado en el bot. Debe usar /start primero.")
-            return
+    perfil = obtener_perfil(nuevo_id)
+    if not perfil:
+        await update.message.reply_text("❌ Ese usuario no está registrado en el bot. Debe usar /start primero.")
+        return ESPERANDO_ID_ADMIN
 
-        if agregar_admin(nuevo_id):
-            await update.message.reply_text(f"✅ Administrador agregado con éxito.\nID: <code>{nuevo_id}</code>", parse_mode="HTML")
-            try:
-                await context.bot.send_message(
-                    chat_id=int(nuevo_id),
-                    text=f"👑 Has sido nombrado administrador por @{obtener_username(user_id)}."
-                )
-            except Exception as e:
-                logger.error(f"Error notificando al usuario {nuevo_id}: {e}")
-        else:
-            await update.message.reply_text(f"⚠️ El usuario {nuevo_id} ya es administrador.")
-        context.user_data.pop('esperando_admin_id', None)
+    if agregar_admin(nuevo_id):
         await update.message.reply_text(
-            "Usa el botón para volver a la lista de agregar administradores.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("➕ Agregar administrador", callback_data="admin_agregar_list")]])
+            f"✅ Administrador agregado con éxito.\nID: <code>{nuevo_id}</code>",
+            parse_mode="HTML"
         )
+        try:
+            await context.bot.send_message(
+                chat_id=int(nuevo_id),
+                text=f"👑 Has sido nombrado administrador por @{obtener_username(user_id)}."
+            )
+        except Exception as e:
+            logger.error(f"Error notificando al usuario {nuevo_id}: {e}")
     else:
-        await update.message.reply_text("❌ No estás en modo de agregar administrador. Usa el botón desde el panel.")
+        await update.message.reply_text(f"⚠️ El usuario {nuevo_id} ya es administrador.")
+
+    await update.message.reply_text(
+        "Usa el botón para volver a la lista de agregar administradores.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("➕ Agregar administrador", callback_data="admin_agregar_list")]])
+    )
+    return ConversationHandler.END
 
 async def admin_agregar_admin_directo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -392,25 +396,22 @@ async def admin_eliminar_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         user_id = perfil.get("telegram_id")
         username = perfil.get("telegram_username", "sin_username")
         nombre = perfil.get("club_nombre", "Sin nombre")
-        es_administrador = str(user_id) in admins   # <--- CORREGIDO: antes era 'es_admin'
+        es_administrador = str(user_id) in admins
 
         mensaje += f"{i}. {nombre} (@{username}) [ID: <code>{user_id}</code>] - Rol: {'Administrador' if es_administrador else 'Usuario'}\n"
 
         if es_administrador:
-            # Solo permitir quitar si hay más de un admin y no es el propio admin
             if len(admins) > 1 and str(user_id) != admin_id:
                 teclado.append([InlineKeyboardButton(f"❌ Admin a {username}", callback_data=f"admin_quitar_admin_{user_id}")])
             else:
                 mensaje += "   (No se puede quitar al único administrador o a ti mismo)\n"
         else:
-            # Si no es admin, permitir eliminar usuario (no a sí mismo, pero si no es admin no puede ser él)
             if str(user_id) != admin_id:
                 teclado.append([InlineKeyboardButton(f"❌ Eliminar {username}", callback_data=f"admin_eliminar_usuario_{user_id}")])
             else:
                 mensaje += "   (No puedes eliminarte a ti mismo)\n"
         mensaje += "\n"
 
-    # Navegación
     nav = []
     if pagina > 0:
         nav.append(InlineKeyboardButton("⬅️ Anterior", callback_data=f"admin_eliminar_page:{pagina-1}"))
@@ -431,7 +432,7 @@ async def admin_eliminar_page(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data['admin_eliminar_pagina'] = pagina
     await admin_eliminar_list(update, context)
 
-# ========== QUITAR ADMINISTRADOR (desde el submenú) ==========
+# ========== QUITAR ADMINISTRADOR ==========
 async def admin_quitar_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -468,7 +469,7 @@ async def admin_quitar_admin(update: Update, context: ContextTypes.DEFAULT_TYPE)
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Volver", callback_data="admin_eliminar_list")]])
     )
 
-# ========== ELIMINAR USUARIO (desde el submenú) ==========
+# ========== ELIMINAR USUARIO ==========
 async def admin_eliminar_usuario(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -481,6 +482,12 @@ async def admin_eliminar_usuario(update: Update, context: ContextTypes.DEFAULT_T
     user_id = query.data.replace("admin_eliminar_usuario_", "")
     if user_id == admin_id:
         await query.answer("❌ No puedes eliminarte a ti mismo.", show_alert=True)
+        return
+
+    # 🛡️ Bloqueo: no eliminar si es el único admin
+    admins = obtener_admins()
+    if es_admin(user_id) and len(admins) <= 1:
+        await query.answer("❌ No puedes eliminar al único administrador.", show_alert=True)
         return
 
     perfil = obtener_perfil(user_id)
@@ -520,8 +527,19 @@ async def admin_confirmar_eliminar_usuario(update: Update, context: ContextTypes
         await query.edit_message_text("❌ No puedes eliminarte a ti mismo.")
         return
 
+    # 🛡️ Bloqueo defensivo: no eliminar si es el único admin
+    admins = obtener_admins()
+    if es_admin(user_id) and len(admins) <= 1:
+        await query.edit_message_text(
+            "❌ No puedes eliminar al único administrador.\n"
+            "Añade otro administrador antes de eliminar a este.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Volver", callback_data="admin_eliminar_list")]])
+        )
+        return
+
     eliminar_solicitudes_usuario(user_id)
     if eliminar_perfil(user_id):
+        # Eliminar rol de admin si lo tenía (ya validado arriba que no es el único)
         if es_admin(user_id):
             eliminar_admin(user_id)
 
@@ -804,7 +822,7 @@ async def ver_historial_compras(update: Update, context: ContextTypes.DEFAULT_TY
             await query.edit_message_text("❌ No tienes permisos.")
             return
 
-        historial = obtener_historial()
+        historial = cargar_historial_compras()
         registros = historial.get("registros", [])
         registros.sort(key=lambda x: x.get("fecha_confirmacion", ""), reverse=True)
 
@@ -885,7 +903,7 @@ async def ver_historial_retiros(update: Update, context: ContextTypes.DEFAULT_TY
             await query.edit_message_text("❌ No tienes permisos.")
             return
 
-        historial = retiros.obtener_historial_retiros()
+        historial = cargar_historial_retiros()
         registros = historial.get("registros", [])
         registros.sort(key=lambda x: x.get("fecha_confirmacion", ""), reverse=True)
 
@@ -1213,12 +1231,12 @@ async def configurar_datos_admin(update: Update, context: ContextTypes.DEFAULT_T
 
         if not es_admin(user_id):
             await query.answer("❌ No tienes permisos.", show_alert=True)
-            return
+            return ConversationHandler.END
 
         perfil = obtener_perfil(user_id)
         if not perfil:
             await query.edit_message_text("❌ No estás registrado. Usa /start.")
-            return
+            return ConversationHandler.END
 
         tarjeta_actual = perfil.get("tarjeta_magnetica", "No registrada")
         telefono_actual = perfil.get("telefono", "No registrado")
@@ -1332,16 +1350,16 @@ async def callback_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await gestionar_usuarios(update, context)
     elif data.startswith("admin_usuarios_page:"):
         await admin_usuarios_pagina(update, context)
-    # Nuevos callbacks para agregar administrador
     elif data == "admin_agregar_list":
         await admin_agregar_list(update, context)
     elif data.startswith("admin_agregar_page:"):
         await admin_agregar_page(update, context)
+    # Nota: "admin_agregar_por_id" es ahora entry point del ConversationHandler,
+    # pero lo mantenemos aquí como fallback por si se pierde el estado.
     elif data == "admin_agregar_por_id":
         await admin_agregar_por_id(update, context)
     elif data.startswith("admin_agregar_admin_"):
         await admin_agregar_admin_directo(update, context)
-    # Nuevos callbacks para eliminar/quitar
     elif data == "admin_eliminar_list":
         await admin_eliminar_list(update, context)
     elif data.startswith("admin_eliminar_page:"):
@@ -1352,7 +1370,6 @@ async def callback_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await admin_eliminar_usuario(update, context)
     elif data.startswith("admin_confirmar_eliminar_"):
         await admin_confirmar_eliminar_usuario(update, context)
-    # Otros callbacks existentes
     elif data == "admin_banco":
         return await banco.menu_banco(update, context)
     elif data.startswith("admin_tomar_"):
@@ -1379,9 +1396,7 @@ async def callback_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("admin_retiro_detalle_"):
         await admin_retiro_detalle(update, context)
 
-    # Nota: admin_tickets y noticia_menu se manejan en sus respectivos módulos, no aquí.
-
-# ========== CONVERSATION HANDLER PARA CONFIGURACIÓN ==========
+# ========== CONVERSATION HANDLERS ==========
 def get_config_handler():
     return ConversationHandler(
         entry_points=[CallbackQueryHandler(configurar_datos_admin, pattern="^admin_configurar_datos$")],
@@ -1401,4 +1416,25 @@ def get_config_handler():
         persistent=False,
         allow_reentry=True,
         per_message=True
+    )
+
+def get_agregar_admin_handler():
+    """ConversationHandler para 'Agregar admin por ID'."""
+    return ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(admin_agregar_por_id, pattern="^admin_agregar_por_id$")
+        ],
+        states={
+            ESPERANDO_ID_ADMIN: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_id_admin)
+            ],
+        },
+        fallbacks=[
+            CommandHandler("cancelar", cancelar_config_admin),
+            CallbackQueryHandler(cancelar_config_admin, pattern="^admin_agregar_list$")
+        ],
+        name="agregar_admin_por_id",
+        persistent=False,
+        allow_reentry=True,
+        per_message=False
     )

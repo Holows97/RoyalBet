@@ -1,62 +1,25 @@
 # modules/tickets.py
 import logging
-import json
-import os
 from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, MessageHandler, filters, CallbackQueryHandler
+from telegram.ext import (
+    ContextTypes, ConversationHandler, CommandHandler,
+    MessageHandler, filters, CallbackQueryHandler
+)
 
-from database import load_json, save_json
-from database import obtener_perfil, guardar_perfil, es_admin, obtener_admins
-from config import DATA_DIR
+from database import (
+    obtener_perfil, guardar_perfil, es_admin, obtener_admins,
+    cargar_tickets, guardar_tickets,
+    obtener_ticket, guardar_ticket, eliminar_ticket,
+    crear_ticket, aceptar_ticket, agregar_mensaje_ticket,
+    obtener_tickets_pendientes, obtener_tickets_en_curso
+)
 
 # Configurar logger
 logger = logging.getLogger(__name__)
 
-# ========== CONSTANTES ==========
-TICKETS_FILE = os.path.join(DATA_DIR, "tickets.json")
-
 # Estados de conversación
 TITULO_TICKET, DESCRIPCION_TICKET, CHAT_TICKET = range(3)
-
-# ========== FUNCIONES DE PERSISTENCIA ==========
-
-def inicializar_tickets():
-    """Crea el archivo de tickets si no existe"""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(TICKETS_FILE):
-        with open(TICKETS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"tickets": {}, "ultimo_id": 0}, f, indent=4, ensure_ascii=False)
-        logger.info("✅ Archivo de tickets inicializado")
-
-inicializar_tickets()
-
-def cargar_tickets():
-    data, _ = load_json(TICKETS_FILE, default={"tickets": {}, "ultimo_id": 0})
-    return data
-
-def guardar_tickets(data):
-    _, sha = load_json(TICKETS_FILE, default={"tickets": {}, "ultimo_id": 0})
-    return save_json(TICKETS_FILE, data, sha=sha)
-
-def obtener_ticket(ticket_id):
-    """Obtiene un ticket por su ID"""
-    data = cargar_tickets()
-    return data["tickets"].get(str(ticket_id))
-
-def guardar_ticket(ticket_id, ticket_data):
-    """Guarda un ticket específico (actualiza)"""
-    data = cargar_tickets()
-    data["tickets"][str(ticket_id)] = ticket_data
-    return guardar_tickets(data)
-
-def eliminar_ticket(ticket_id):
-    """Elimina un ticket por su ID"""
-    data = cargar_tickets()
-    if str(ticket_id) in data["tickets"]:
-        del data["tickets"][str(ticket_id)]
-        return guardar_tickets(data)
-    return False
 
 # ========== FUNCIONES DE NEGOCIO ==========
 
@@ -91,78 +54,6 @@ def obtener_tickets_usuario(user_id):
             ticket["id"] = int(tid)
             tickets.append(ticket)
     return tickets
-
-def crear_ticket(user_id, username, titulo, descripcion):
-    """Crea un nuevo ticket"""
-    data = cargar_tickets()
-    nuevo_id = data["ultimo_id"] + 1
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    
-    ticket = {
-        "id": nuevo_id,
-        "user_id": user_id,
-        "username": username,
-        "titulo": titulo,
-        "descripcion": descripcion,
-        "estado": "PENDIENTE",
-        "admin_id": None,
-        "admin_username": None,
-        "fecha_creacion": ahora,
-        "fecha_aceptacion": None,
-        "mensajes": []
-    }
-    
-    data["tickets"][str(nuevo_id)] = ticket
-    data["ultimo_id"] = nuevo_id
-    guardar_tickets(data)
-    logger.info(f"✅ Ticket #{nuevo_id} creado por {username}")
-    return ticket
-
-def aceptar_ticket(ticket_id, admin_id, admin_username):
-    """Acepta un ticket pendiente"""
-    ticket = obtener_ticket(ticket_id)
-    if not ticket or ticket.get("estado") != "PENDIENTE":
-        return False
-    
-    ticket["estado"] = "EN_CURSO"
-    ticket["admin_id"] = admin_id
-    ticket["admin_username"] = admin_username
-    ticket["fecha_aceptacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    return guardar_ticket(ticket_id, ticket)
-
-def agregar_mensaje(ticket_id, de, texto):
-    """Agrega un mensaje al chat del ticket"""
-    ticket = obtener_ticket(ticket_id)
-    if not ticket:
-        return False
-    if "mensajes" not in ticket:
-        ticket["mensajes"] = []
-    ticket["mensajes"].append({
-        "de": de,
-        "texto": texto,
-        "fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    })
-    return guardar_ticket(ticket_id, ticket)
-
-def obtener_tickets_pendientes():
-    """Obtiene todos los tickets en estado PENDIENTE"""
-    data = cargar_tickets()
-    pendientes = []
-    for tid, ticket in data["tickets"].items():
-        if ticket.get("estado") == "PENDIENTE":
-            ticket["id"] = int(tid)
-            pendientes.append(ticket)
-    return pendientes
-
-def obtener_tickets_en_curso():
-    """Obtiene todos los tickets en estado EN_CURSO"""
-    data = cargar_tickets()
-    en_curso = []
-    for tid, ticket in data["tickets"].items():
-        if ticket.get("estado") == "EN_CURSO":
-            ticket["id"] = int(tid)
-            en_curso.append(ticket)
-    return en_curso
 
 # ========== FUNCIONES DE FORMATO (Markdown) ==========
 
@@ -358,7 +249,7 @@ async def ticket_recibir_descripcion(update: Update, context: ContextTypes.DEFAU
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 VER MIS TICKETS", callback_data="menu_tickets")]])
     )
     
-    # Notificar a todos los administradores usando obtener_admins()
+    # Notificar a todos los administradores
     for admin_id in obtener_admins():
         if str(admin_id) == str(user_id):
             continue
@@ -517,7 +408,7 @@ async def ticket_enviar_mensaje(update: Update, context: ContextTypes.DEFAULT_TY
         return ConversationHandler.END
     
     # Agregar mensaje al ticket
-    agregar_mensaje(ticket_id, de, texto)
+    agregar_mensaje_ticket(ticket_id, de, texto)
     
     # Confirmar al usuario que envió el mensaje
     await update.message.reply_text(
@@ -830,12 +721,10 @@ async def ticket_mis_tickets(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # ========== CALLBACK CENTRAL ==========
 
 async def callback_tickets(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Manejador central de callbacks de tickets (solo para los que no son entry points de ConversationHandlers)"""
+    """Manejador central de callbacks de tickets"""
     query = update.callback_query
     data = query.data
     
-    # Estos casos ya no deberían llegar porque el patrón en main.py los excluye,
-    # pero los mantenemos por si acaso.
     if data == "ticket_nuevo":
         return await ticket_nuevo_inicio(update, context)
     if data.startswith("ticket_escribir_"):
@@ -867,7 +756,6 @@ async def callback_tickets(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ========== CONVERSATION HANDLERS ==========
 
-# Configuramos per_message=False para que los MessageHandler sean rastreados correctamente
 ticket_creacion_conv = ConversationHandler(
     entry_points=[CallbackQueryHandler(ticket_nuevo_inicio, pattern="^ticket_nuevo$")],
     states={

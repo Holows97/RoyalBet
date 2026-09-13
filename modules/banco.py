@@ -86,7 +86,7 @@ async def menu_banco(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     mensaje = (
         f"🏦 <b>BANCO - RESUMEN GLOBAL</b>\n"
-        f"══════════════════════n\n"
+        f"══════════════════════\n"
         f"📊 <b>DISPONIBLE:          {total_disponible:,} fichas</b>\n"
         f"💵 Saldo Real: {total_saldo:,} fichas\n"
         f"💎 Fondo Real: {total_fondo:,} fichas\n\n"
@@ -103,7 +103,7 @@ async def menu_banco(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"══════════════════════\n"
             f"    <b>- {nombre}:  disponible {disponible:,} $</b>\n"
             f"    <b>       💼 Saldo: {saldo:,}     🏛 Fondo: {fondo:,}</b>\n"
-            f"══════════════════════n\n"
+            f"══════════════════════\n"
         )
     if len(detalles) > 10:
         mensaje += f"   ... y {len(detalles)-10} administradores más.\n"

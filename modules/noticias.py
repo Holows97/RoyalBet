@@ -1,66 +1,41 @@
 # modules/noticias.py
 import logging
-import os
-import json
 from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, MessageHandler, filters, CallbackQueryHandler
+from telegram.ext import (
+    ContextTypes, ConversationHandler, CommandHandler,
+    MessageHandler, filters, CallbackQueryHandler
+)
 from telegram.error import TelegramError
 
-from database import obtener_perfil, guardar_perfil, es_admin, obtener_admins
-from config import DATA_DIR, TOPICO_NOTICIAS
+from database import (
+    obtener_perfil, guardar_perfil,
+    es_admin, obtener_admins,
+    cargar_noticias, guardar_noticias
+)
+from config import TOPICO_NOTICIAS
 from modules.notificaciones import enviar_notificacion
-from database import load_json, save_json
 
 # Configurar logger
 logger = logging.getLogger(__name__)
 
-# ========== CONSTANTES ==========
-NOTICIAS_FILE = os.path.join(DATA_DIR, "noticias.json")
-
 # Estados para ConversationHandler
 ESCRIBIENDO_TITULO, ESCRIBIENDO_MENSAJE, SELECCIONANDO_COLOR, CONFIRMAR_NOTICIA = range(4)
 
-# ========== FUNCIONES DE PERSISTENCIA ==========
-
-def inicializar_archivo_noticias():
-    """Crea el archivo de noticias si no existe"""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(NOTICIAS_FILE):
-        with open(NOTICIAS_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "activa": False,
-                "titulo": "",
-                "mensaje": "",
-                "color": "🔴",
-                "fecha_publicacion": "",
-                "publicado_por": 0,
-                "username_admin": "",
-                "historial": [],
-                "mensaje_grupo_id": None,
-                "chat_grupo_id": None
-            }, f, indent=4, ensure_ascii=False)
-        logger.info("✅ Archivo de noticias inicializado")
-
-inicializar_archivo_noticias()
+# ========== FUNCIONES DE PERSISTENCIA (centralizadas en database.py) ==========
 
 def obtener_noticia_activa():
-    data, _ = load_json(NOTICIAS_FILE, default={
-        "activa": False, "titulo": "", "mensaje": "", "color": "🔴",
-        "fecha_publicacion": "", "publicado_por": 0, "username_admin": "",
-        "historial": [], "mensaje_grupo_id": None, "chat_grupo_id": None
-    })
-    return data
+    """Obtiene la noticia activa desde database (local o GitHub)."""
+    return cargar_noticias()
 
 def guardar_noticia_activa(data):
-    _, sha = load_json(NOTICIAS_FILE, default={})
-    return save_json(NOTICIAS_FILE, data, sha=sha)
+    """Guarda la noticia activa usando database (local o GitHub)."""
+    return guardar_noticias(data)
 
 def publicar_noticia(titulo, mensaje, color, admin_id):
     """Publica una nueva noticia (guarda la anterior en historial)"""
     data = obtener_noticia_activa()
-    
-    # Si hay noticia activa, mover al historial
+
     if data.get("activa"):
         if "historial" not in data:
             data["historial"] = []
@@ -74,8 +49,7 @@ def publicar_noticia(titulo, mensaje, color, admin_id):
         })
         if len(data["historial"]) > 20:
             data["historial"] = data["historial"][:20]
-    
-    # Nueva noticia
+
     data["activa"] = True
     data["titulo"] = titulo
     data["mensaje"] = mensaje
@@ -85,7 +59,7 @@ def publicar_noticia(titulo, mensaje, color, admin_id):
     data["username_admin"] = obtener_username(admin_id)
     data["mensaje_grupo_id"] = None
     data["chat_grupo_id"] = None
-    
+
     return guardar_noticia_activa(data)
 
 def desactivar_noticia():
@@ -93,14 +67,14 @@ def desactivar_noticia():
     data = obtener_noticia_activa()
     if not data.get("activa"):
         return False, None, None
-    
+
     mensaje_id = data.get("mensaje_grupo_id")
     chat_id = data.get("chat_grupo_id")
-    
+
     data["activa"] = False
     data["mensaje_grupo_id"] = None
     data["chat_grupo_id"] = None
-    
+
     if guardar_noticia_activa(data):
         return True, mensaje_id, chat_id
     return False, None, None
@@ -117,13 +91,58 @@ def obtener_username(user_id):
         return perfil.get("telegram_username", f"user_{user_id}")
     return f"user_{user_id}"
 
-# ========== FUNCIONES ASÍNCRONAS PARA FALLBACKS ==========
+def _limpiar_datos_temporales(context):
+    """Limpia las claves temporales de la creación de noticia."""
+    for key in ['noticia_titulo', 'noticia_mensaje', 'noticia_color']:
+        context.user_data.pop(key, None)
+
+# ========== FALLBACKS REALES ==========
 async def cancelar_noticia_conv(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Cancela la creación de noticia."""
+    """
+    Fallback: cancela la creación de noticia.
+    Limpia user_data y edita/envía un mensaje adecuado.
+    Maneja tanto callback (botón CANCELAR) como comando /cancelar.
+    """
+    logger.info("❌ cancelar_noticia_conv() llamado")
+    _limpiar_datos_temporales(context)
+
+    query = update.callback_query
+    if query:
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        try:
+            await query.edit_message_text(
+                "❌ Creación de noticia cancelada.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📢 GESTIONAR NOTICIAS", callback_data="noticia_menu")]
+                ])
+            )
+        except TelegramError as e:
+            logger.warning(f"No se pudo editar el mensaje al cancelar noticia: {e}")
+    else:
+        # Vino por /cancelar
+        try:
+            await update.message.reply_text(
+                "❌ Creación de noticia cancelada.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📢 GESTIONAR NOTICIAS", callback_data="noticia_menu")]
+                ])
+            )
+        except Exception as e:
+            logger.error(f"Error enviando mensaje de cancelación: {e}")
+
     return ConversationHandler.END
 
 async def volver_noticia_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Vuelve al menú de noticias."""
+    """Fallback: vuelve al menú de gestión de noticias."""
+    logger.info("🔙 volver_noticia_menu() llamado")
+    _limpiar_datos_temporales(context)
+    try:
+        await menu_noticias_admin(update, context)
+    except Exception as e:
+        logger.error(f"Error volviendo al menú de noticias: {e}")
     return ConversationHandler.END
 
 # ========== FUNCIONES DE FORMATO ==========
@@ -133,13 +152,12 @@ def formatear_noticia_para_menu():
     data = obtener_noticia_activa()
     if not data.get("activa"):
         return ""
-    
+
     color = data.get("color", "🔴")
     titulo = data.get("titulo", "AVISO")
     mensaje = data.get("mensaje", "")
     admin = data.get("username_admin", "Admin")
-    
-    # Determinar tipo de noticia por color
+
     if color == "🔴":
         tipo = "AVISO"
     elif color == "🟡":
@@ -150,8 +168,7 @@ def formatear_noticia_para_menu():
         tipo = "ACTUALIZACIÓN"
     else:
         tipo = "NOTICIA"
-    
-    # Formato Markdown (sin HTML) con línea de 25 guiones
+
     noticia_formateada = (
         f"{color} *─── {tipo} ───* {color}\n"
         f"📌 *{titulo}*\n"
@@ -182,21 +199,29 @@ async def fijar_mensaje_grupo(bot, chat_id, message_id):
 async def menu_noticias_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """📢 Menú principal de gestión de noticias (solo admins)"""
     query = update.callback_query
-    await query.answer()
-    
-    user_id = str(query.from_user.id)
+    if query:
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        user_id = str(query.from_user.id)
+        edit_func = query.edit_message_text
+    else:
+        user_id = str(update.effective_user.id)
+        edit_func = update.message.reply_text
+
     if not es_admin(user_id):
-        await query.answer("⛔ Acceso denegado. Solo administradores.", show_alert=True)
+        await edit_func("⛔ Acceso denegado. Solo administradores.")
         return
-    
+
     data = obtener_noticia_activa()
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"📢 <b>GESTIÓN DE NOTICIAS</b>\n"
         f"🌀 ───────────────────── 🌀\n\n"
     )
-    
+
     if data.get("activa"):
         texto += (
             f"✅ <b>NOTICIA ACTIVA:</b>\n"
@@ -208,9 +233,9 @@ async def menu_noticias_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     else:
         texto += f"⏸️ No hay noticia activa\n\n"
-    
+
     texto += f"🌀 ───────────────────── 🌀"
-    
+
     keyboard = [
         [InlineKeyboardButton("📝 CREAR NOTICIA", callback_data="noticia_crear")],
     ]
@@ -218,12 +243,16 @@ async def menu_noticias_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
         keyboard.append([InlineKeyboardButton("❌ ELIMINAR NOTICIA", callback_data="noticia_eliminar")])
     keyboard.append([InlineKeyboardButton("📋 VER HISTORIAL", callback_data="noticia_historial")])
     keyboard.append([InlineKeyboardButton("◀️ VOLVER", callback_data="menu_admin")])
-    
-    await query.edit_message_text(
-        text=texto,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="HTML"
-    )
+
+    try:
+        await edit_func(
+            texto,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML"
+        )
+    except TelegramError as e:
+        if "Message is not modified" not in str(e):
+            logger.error(f"Error mostrando menú de noticias: {e}")
 
 # ========== CREAR NOTICIA ==========
 
@@ -231,12 +260,12 @@ async def crear_noticia_inicio(update: Update, context: ContextTypes.DEFAULT_TYP
     """📝 Inicia el proceso de creación de noticia (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado. Solo administradores.", show_alert=True)
         return ConversationHandler.END
-    
+
     data = obtener_noticia_activa()
     advertencia = ""
     if data.get("activa"):
@@ -244,7 +273,7 @@ async def crear_noticia_inicio(update: Update, context: ContextTypes.DEFAULT_TYP
             f"\n⚠️ <b>Hay una noticia activa actualmente.</b>\n"
             f"   Al publicar esta nueva noticia, la anterior se guardará en el historial.\n\n"
         )
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"📝 <b>CREAR NUEVA NOTICIA (1/3)</b>\n"
@@ -255,7 +284,7 @@ async def crear_noticia_inicio(update: Update, context: ContextTypes.DEFAULT_TYP
         f"📏 Máximo: 50 caracteres\n\n"
         f"🌀 ───────────────────── 🌀"
     )
-    
+
     keyboard = [[InlineKeyboardButton("❌ CANCELAR", callback_data="noticia_cancelar")]]
     await query.edit_message_text(text=texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
     return ESCRIBIENDO_TITULO
@@ -266,10 +295,10 @@ async def recibir_titulo_noticia(update: Update, context: ContextTypes.DEFAULT_T
     if len(titulo) < 3 or len(titulo) > 50:
         await update.message.reply_text("❌ El título debe tener entre 3 y 50 caracteres.")
         return ESCRIBIENDO_TITULO
-    
+
     context.user_data['noticia_titulo'] = titulo
     logger.info(f"📝 Título recibido: {titulo}")
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"📝 <b>CREAR NUEVA NOTICIA (2/3)</b>\n"
@@ -281,7 +310,7 @@ async def recibir_titulo_noticia(update: Update, context: ContextTypes.DEFAULT_T
         f"📏 Máximo: 400 caracteres\n\n"
         f"🌀 ───────────────────── 🌀"
     )
-    
+
     await update.message.reply_text(text=texto, parse_mode="HTML")
     return ESCRIBIENDO_MENSAJE
 
@@ -291,10 +320,10 @@ async def recibir_mensaje_noticia(update: Update, context: ContextTypes.DEFAULT_
     if len(mensaje) < 3 or len(mensaje) > 400:
         await update.message.reply_text("❌ El mensaje debe tener entre 3 y 400 caracteres.")
         return ESCRIBIENDO_MENSAJE
-    
+
     context.user_data['noticia_mensaje'] = mensaje
     logger.info(f"📝 Mensaje recibido: {mensaje[:50]}...")
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"📝 <b>CREAR NUEVA NOTICIA (3/3)</b>\n"
@@ -309,13 +338,13 @@ async def recibir_mensaje_noticia(update: Update, context: ContextTypes.DEFAULT_
         f"🔵 <b>AZUL</b>     - Actualizaciones técnicas\n\n"
         f"🌀 ───────────────────── 🌀"
     )
-    
+
     keyboard = [
         [InlineKeyboardButton("🔴 ROJO", callback_data="noticia_color_🔴"), InlineKeyboardButton("🟡 AMARILLO", callback_data="noticia_color_🟡")],
         [InlineKeyboardButton("🟢 VERDE", callback_data="noticia_color_🟢"), InlineKeyboardButton("🔵 AZUL", callback_data="noticia_color_🔵")],
         [InlineKeyboardButton("❌ CANCELAR", callback_data="noticia_cancelar")]
     ]
-    
+
     await update.message.reply_text(
         text=texto,
         reply_markup=InlineKeyboardMarkup(keyboard),
@@ -327,20 +356,20 @@ async def seleccionar_color_noticia(update: Update, context: ContextTypes.DEFAUL
     """🎨 Recibe el color y muestra confirmación (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
         return ConversationHandler.END
-    
+
     color = query.data.replace("noticia_color_", "")
     context.user_data['noticia_color'] = color
     logger.info(f"🎨 Color seleccionado: {color}")
-    
+
     titulo = context.user_data['noticia_titulo']
     mensaje = context.user_data['noticia_mensaje']
     admin_username = obtener_username(query.from_user.id)
-    
+
     preview = (
         f"{color} ────────── {'AVISO' if color=='🔴' else 'NOVEDAD' if color=='🟡' else 'EVENTO' if color=='🟢' else 'ACTUALIZACIÓN'} ────────── {color}\n"
         f"📌 <b>{titulo}</b>\n"
@@ -348,7 +377,7 @@ async def seleccionar_color_noticia(update: Update, context: ContextTypes.DEFAUL
         f"👑 Admin: @{admin_username}\n"
         f"{color} ───────────────────────────────── {color}\n"
     )
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"✅ <b>CONFIRMAR NOTICIA</b>\n"
@@ -361,12 +390,12 @@ async def seleccionar_color_noticia(update: Update, context: ContextTypes.DEFAUL
         f"🌀 ───────────────────── 🌀\n\n"
         f"¿Publicar esta noticia?"
     )
-    
+
     keyboard = [
         [InlineKeyboardButton("✅ PUBLICAR", callback_data="noticia_publicar")],
         [InlineKeyboardButton("❌ CANCELAR", callback_data="noticia_cancelar")]
     ]
-    
+
     await query.edit_message_text(text=texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
     return CONFIRMAR_NOTICIA
 
@@ -374,24 +403,31 @@ async def publicar_noticia_handler(update: Update, context: ContextTypes.DEFAULT
     """📢 Publica la noticia definitivamente y envía al grupo (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
         return ConversationHandler.END
-    
-    titulo = context.user_data['noticia_titulo']
-    mensaje = context.user_data['noticia_mensaje']
-    color = context.user_data['noticia_color']
-    
+
+    titulo = context.user_data.get('noticia_titulo')
+    mensaje = context.user_data.get('noticia_mensaje')
+    color = context.user_data.get('noticia_color')
+
+    if not titulo or not mensaje or not color:
+        _limpiar_datos_temporales(context)
+        await query.edit_message_text(
+            "❌ Faltan datos para publicar. Vuelve a crear la noticia.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📢 GESTIONAR NOTICIAS", callback_data="noticia_menu")]])
+        )
+        return ConversationHandler.END
+
     logger.info(f"📢 Publicando noticia: {titulo} por {user_id}")
-    
+
     exito = publicar_noticia(titulo, mensaje, color, user_id)
-    
+
     if exito:
         admin_username = obtener_username(user_id)
-        
-        # Mensaje para el grupo (se envía al tópico de noticias)
+
         mensaje_grupo = (
             f"{color} <b>NUEVA NOTICIA OFICIAL</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -401,24 +437,21 @@ async def publicar_noticia_handler(update: Update, context: ContextTypes.DEFAULT
             f"👑 Admin: @{admin_username}\n"
             f"📅 {datetime.now().strftime('%d/%m/%Y %H:%M')}"
         )
-        
-        # Enviar al grupo usando el sistema centralizado de notificaciones
+
         msg = await enviar_notificacion(
             bot=context.bot,
             mensaje=mensaje_grupo,
             topic_id=TOPICO_NOTICIAS,
             parse_mode="HTML"
         )
-        
+
         if msg:
-            # Guardar IDs para poder desanclar después
             data = obtener_noticia_activa()
             data["mensaje_grupo_id"] = msg.message_id
             data["chat_grupo_id"] = msg.chat_id
             guardar_noticia_activa(data)
-            # Fijar el mensaje en el grupo
             await fijar_mensaje_grupo(context.bot, msg.chat_id, msg.message_id)
-        
+
         texto = (
             f"🌀 ───────────────────── 🌀\n"
             f"✅ <b>¡NOTICIA PUBLICADA!</b>\n"
@@ -436,17 +469,14 @@ async def publicar_noticia_handler(update: Update, context: ContextTypes.DEFAULT
     else:
         texto = "❌ Error al publicar la noticia"
         logger.error("Error en publicar_noticia()")
-    
+
     keyboard = [
         [InlineKeyboardButton("📢 GESTIONAR NOTICIAS", callback_data="noticia_menu")],
         [InlineKeyboardButton("◀️ VOLVER AL PANEL", callback_data="menu_admin")]
     ]
     await query.edit_message_text(text=texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
-    
-    # Limpiar datos temporales
-    for key in ['noticia_titulo', 'noticia_mensaje', 'noticia_color']:
-        context.user_data.pop(key, None)
-    
+
+    _limpiar_datos_temporales(context)
     return ConversationHandler.END
 
 # ========== ELIMINAR NOTICIA ==========
@@ -455,17 +485,20 @@ async def eliminar_noticia_handler(update: Update, context: ContextTypes.DEFAULT
     """❌ Muestra confirmación para eliminar la noticia (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
         return
-    
+
     data = obtener_noticia_activa()
     if not data.get("activa"):
-        await query.edit_message_text("❌ No hay noticia activa para eliminar.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ VOLVER", callback_data="noticia_menu")]]))
+        await query.edit_message_text(
+            "❌ No hay noticia activa para eliminar.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ VOLVER", callback_data="noticia_menu")]])
+        )
         return
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"❌ <b>ELIMINAR NOTICIA</b>\n"
@@ -477,7 +510,7 @@ async def eliminar_noticia_handler(update: Update, context: ContextTypes.DEFAULT
         f"Se guardará en el historial.\n\n"
         f"🌀 ───────────────────── 🌀"
     )
-    
+
     keyboard = [
         [InlineKeyboardButton("✅ SÍ, ELIMINAR", callback_data="noticia_eliminar_confirmar")],
         [InlineKeyboardButton("❌ NO, CANCELAR", callback_data="noticia_menu")]
@@ -488,19 +521,18 @@ async def confirmar_eliminar_noticia(update: Update, context: ContextTypes.DEFAU
     """✅ Confirma y elimina la noticia (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
         return
-    
+
     exito, mensaje_id, chat_id = desactivar_noticia()
-    
+
     if not exito:
         await query.edit_message_text("❌ Error al desactivar la noticia.")
         return
-    
-    # Desanclar mensaje del grupo
+
     if mensaje_id and chat_id:
         try:
             await context.bot.unpin_chat_message(
@@ -510,7 +542,7 @@ async def confirmar_eliminar_noticia(update: Update, context: ContextTypes.DEFAU
             logger.info(f"📌 Mensaje de noticia desanclado (msg_id={mensaje_id})")
         except TelegramError as e:
             logger.error(f"❌ Error al desanclar mensaje: {e}")
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"✅ <b>NOTICIA ELIMINADA</b>\n"
@@ -520,7 +552,7 @@ async def confirmar_eliminar_noticia(update: Update, context: ContextTypes.DEFAU
     if mensaje_id:
         texto += f"📌 Notificación desanclada del grupo.\n"
     texto += f"\n🌀 ───────────────────── 🌀"
-    
+
     keyboard = [[InlineKeyboardButton("📢 GESTIONAR NOTICIAS", callback_data="noticia_menu")]]
     await query.edit_message_text(text=texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
 
@@ -530,20 +562,20 @@ async def ver_historial_noticias(update: Update, context: ContextTypes.DEFAULT_T
     """📋 Muestra el historial de noticias (solo admins)"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
     if not es_admin(user_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
         return
-    
+
     historial = obtener_historial(15)
-    
+
     texto = (
         f"🌀 ───────────────────── 🌀\n"
         f"📋 <b>HISTORIAL DE NOTICIAS</b>\n"
         f"🌀 ───────────────────── 🌀\n\n"
     )
-    
+
     if not historial:
         texto += "📭 No hay noticias en el historial.\n\n"
     else:
@@ -551,22 +583,17 @@ async def ver_historial_noticias(update: Update, context: ContextTypes.DEFAULT_T
             texto += f"{i}. {h['color']} <b>{h['titulo']}</b>\n   📅 {h['fecha']} | 👑 @{h['username']}\n   📝 {h['mensaje'][:50]}...\n\n"
             if i >= 10:
                 break
-    
+
     texto += f"🌀 ───────────────────── 🌀"
-    
+
     keyboard = [[InlineKeyboardButton("◀️ VOLVER", callback_data="noticia_menu")]]
     await query.edit_message_text(text=texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
 
-# ========== CANCELAR ==========
+# ========== CANCELAR (compatibilidad: se mantiene por si algo lo llama directamente) ==========
 
 async def cancelar_noticia(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """❌ Cancela la creación de noticia"""
-    query = update.callback_query
-    await query.answer()
-    for key in ['noticia_titulo', 'noticia_mensaje', 'noticia_color']:
-        context.user_data.pop(key, None)
-    await query.edit_message_text("❌ Creación de noticia cancelada.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ VOLVER", callback_data="noticia_menu")]]))
-    return ConversationHandler.END
+    """❌ Cancela la creación de noticia (versión de compatibilidad)."""
+    return await cancelar_noticia_conv(update, context)
 
 # ========== CALLBACK CENTRAL ==========
 
@@ -574,9 +601,9 @@ async def callback_noticias(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Manejador central de callbacks de noticias"""
     query = update.callback_query
     data = query.data
-    
+
     logger.info(f"📢 callback_noticias: {data}")
-    
+
     if data == "noticia_menu":
         await menu_noticias_admin(update, context)
     elif data == "noticia_crear":
@@ -590,10 +617,10 @@ async def callback_noticias(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "noticia_publicar":
         return await publicar_noticia_handler(update, context)
     elif data == "noticia_cancelar":
-        return await cancelar_noticia(update, context)
+        return await cancelar_noticia_conv(update, context)
     elif data.startswith("noticia_color_"):
         return await seleccionar_color_noticia(update, context)
-    
+
     return ConversationHandler.END
 
 # ========== CONVERSATION HANDLER ==========
@@ -616,7 +643,7 @@ def get_conversation_handler():
         ],
         name="noticias_crear",
         persistent=False,
-        per_message=False  # <--- CAMBIADO DE True a False para evitar advertencias con MessageHandler
+        per_message=False
     )
 
 # ========== EXPORTAR ==========

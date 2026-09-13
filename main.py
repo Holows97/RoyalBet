@@ -56,7 +56,7 @@ def verificar_unica_instancia():
         try:
             if os.name == 'nt':
                 import subprocess
-                result = subprocess.run(['tasklist', '/FI', f'PID eq {pid}'], 
+                result = subprocess.run(['tasklist', '/FI', f'PID eq {pid}'],
                                         capture_output=True, text=True)
                 if str(pid) in result.stdout:
                     logger.error(f"❌ Ya hay otra instancia del bot corriendo (PID: {pid})")
@@ -68,7 +68,7 @@ def verificar_unica_instancia():
         except (ProcessLookupError, OSError):
             logger.info("🧹 PID anterior encontrado pero el proceso ya no existe. Limpiando...")
             eliminar_pid()
-    
+
     guardar_pid()
     atexit.register(eliminar_pid)
     logger.info(f"✅ PID {os.getpid()} registrado correctamente")
@@ -76,19 +76,19 @@ def verificar_unica_instancia():
 async def error_handler(update: Update, context):
     error = context.error
     logger.error(f"❌ Error: {error}")
-    
+
     if "Conflict" in str(error) or "409" in str(error):
         logger.warning("⚠️ Conflicto detectado: ya hay otra instancia del bot corriendo.")
         logger.warning("🔄 Intentando reconectar en 5 segundos...")
         return
-    
+
     if "Timeout" in str(error) or "timed out" in str(error):
         logger.warning(f"⏱️ Timeout detectado: {error}")
         return
 
 def main():
     verificar_unica_instancia()
-    
+
     # Eliminar señal de reinicio si existe
     if os.path.exists(REBOOT_SIGNAL_FILE):
         os.remove(REBOOT_SIGNAL_FILE)
@@ -109,6 +109,7 @@ def main():
     for handler in retiros.get_conversation_handlers():
         app.add_handler(handler)
     app.add_handler(admin_panel.get_config_handler())
+    app.add_handler(admin_panel.get_agregar_admin_handler())   # <-- NUEVO
     app.add_handler(banco.get_banco_handler())
     for handler in tickets.get_conversation_handlers():
         app.add_handler(handler)

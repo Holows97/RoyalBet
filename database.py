@@ -606,3 +606,199 @@ def eliminar_solicitudes_usuario(user_id):
     cambios = cargar_cambios()
     cambios["solicitudes"] = [s for s in cambios["solicitudes"] if s.get("usuario_id") != str(user_id)]
     guardar_cambios(cambios)
+
+# ========== NOTICIAS ==========
+def cargar_noticias():
+    data, _ = load_json("noticias.json", default={
+        "activa": False,
+        "titulo": "",
+        "mensaje": "",
+        "color": "🔴",
+        "fecha_publicacion": "",
+        "publicado_por": 0,
+        "username_admin": "",
+        "historial": [],
+        "mensaje_grupo_id": None,
+        "chat_grupo_id": None
+    })
+    return data
+
+def guardar_noticias(data):
+    _, sha = load_json("noticias.json", default={
+        "activa": False,
+        "titulo": "",
+        "mensaje": "",
+        "color": "🔴",
+        "fecha_publicacion": "",
+        "publicado_por": 0,
+        "username_admin": "",
+        "historial": [],
+        "mensaje_grupo_id": None,
+        "chat_grupo_id": None
+    })
+    return save_json("noticias.json", data, sha=sha)
+
+# ========== TICKETS ==========
+def cargar_tickets():
+    data, _ = load_json("tickets.json", default={"tickets": {}, "ultimo_id": 0})
+    return data
+
+def guardar_tickets(data):
+    _, sha = load_json("tickets.json", default={"tickets": {}, "ultimo_id": 0})
+    return save_json("tickets.json", data, sha=sha)
+
+def obtener_ticket(ticket_id):
+    """Obtiene un ticket por su ID."""
+    data = cargar_tickets()
+    return data["tickets"].get(str(ticket_id))
+
+def guardar_ticket(ticket_id, ticket_data):
+    """Guarda/actualiza un ticket específico."""
+    data = cargar_tickets()
+    data["tickets"][str(ticket_id)] = ticket_data
+    return guardar_tickets(data)
+
+def eliminar_ticket(ticket_id):
+    """Elimina un ticket por su ID."""
+    data = cargar_tickets()
+    if str(ticket_id) in data["tickets"]:
+        del data["tickets"][str(ticket_id)]
+        return guardar_tickets(data)
+    return False
+
+def crear_ticket(user_id, username, titulo, descripcion):
+    """Crea un nuevo ticket y lo persiste."""
+    data = cargar_tickets()
+    nuevo_id = data["ultimo_id"] + 1
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    ticket = {
+        "id": nuevo_id,
+        "user_id": user_id,
+        "username": username,
+        "titulo": titulo,
+        "descripcion": descripcion,
+        "estado": "PENDIENTE",
+        "admin_id": None,
+        "admin_username": None,
+        "fecha_creacion": ahora,
+        "fecha_aceptacion": None,
+        "mensajes": []
+    }
+
+    data["tickets"][str(nuevo_id)] = ticket
+    data["ultimo_id"] = nuevo_id
+    guardar_tickets(data)
+    logger.info(f"✅ Ticket #{nuevo_id} creado por {username}")
+    return ticket
+
+def aceptar_ticket(ticket_id, admin_id, admin_username):
+    """Marca un ticket pendiente como EN_CURSO y lo asigna a un admin."""
+    ticket = obtener_ticket(ticket_id)
+    if not ticket or ticket.get("estado") != "PENDIENTE":
+        return False
+
+    ticket["estado"] = "EN_CURSO"
+    ticket["admin_id"] = admin_id
+    ticket["admin_username"] = admin_username
+    ticket["fecha_aceptacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return guardar_ticket(ticket_id, ticket)
+
+def agregar_mensaje_ticket(ticket_id, de, texto):
+    """Agrega un mensaje al chat del ticket."""
+    ticket = obtener_ticket(ticket_id)
+    if not ticket:
+        return False
+    if "mensajes" not in ticket:
+        ticket["mensajes"] = []
+    ticket["mensajes"].append({
+        "de": de,
+        "texto": texto,
+        "fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    })
+    return guardar_ticket(ticket_id, ticket)
+
+def obtener_tickets_pendientes():
+    """Devuelve todos los tickets en estado PENDIENTE."""
+    data = cargar_tickets()
+    pendientes = []
+    for tid, ticket in data["tickets"].items():
+        if ticket.get("estado") == "PENDIENTE":
+            ticket["id"] = int(tid)
+            pendientes.append(ticket)
+    return pendientes
+
+def obtener_tickets_en_curso():
+    """Devuelve todos los tickets en estado EN_CURSO."""
+    data = cargar_tickets()
+    en_curso = []
+    for tid, ticket in data["tickets"].items():
+        if ticket.get("estado") == "EN_CURSO":
+            ticket["id"] = int(tid)
+            en_curso.append(ticket)
+    return en_curso
+
+# ========== HISTORIAL COMPRAS ==========
+def cargar_historial_compras():
+    data, _ = load_json("historial_compras.json", default={"registros": []})
+    return data
+
+def guardar_historial_compras(data):
+    _, sha = load_json("historial_compras.json", default={"registros": []})
+    return save_json("historial_compras.json", data, sha=sha)
+
+def agregar_registro_historial_compra(usuario_id, usuario_nombre, usuario_username,
+                                       admin_id, admin_nombre, monto_fichas):
+    """Añade un registro al historial de compras completadas."""
+    historial = cargar_historial_compras()
+    registro = {
+        "usuario_id": usuario_id,
+        "usuario_nombre": usuario_nombre,
+        "usuario_username": usuario_username,
+        "admin_id": admin_id,
+        "admin_nombre": admin_nombre,
+        "monto_fichas": monto_fichas,
+        "fecha_confirmacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    historial["registros"].append(registro)
+    guardar_historial_compras(historial)
+    return registro
+
+# ========== HISTORIAL RETIROS ==========
+def cargar_historial_retiros():
+    data, _ = load_json("historial_retiros.json", default={"registros": []})
+    return data
+
+def guardar_historial_retiros(data):
+    _, sha = load_json("historial_retiros.json", default={"registros": []})
+    return save_json("historial_retiros.json", data, sha=sha)
+
+def agregar_registro_historial_retiro(usuario_id, usuario_nombre, usuario_username,
+                                       admin_id, admin_nombre, monto_fichas):
+    """Añade un registro al historial de retiros completados."""
+    historial = cargar_historial_retiros()
+    registro = {
+        "usuario_id": usuario_id,
+        "usuario_nombre": usuario_nombre,
+        "usuario_username": usuario_username,
+        "admin_id": admin_id,
+        "admin_nombre": admin_nombre,
+        "monto_fichas": monto_fichas,
+        "fecha_confirmacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    historial["registros"].append(registro)
+    guardar_historial_retiros(historial)
+    return registro
+
+# ========== FICHAS ==========
+def cargar_fichas():
+    data, _ = load_json("fichas.json", default={})
+    return data
+
+def guardar_fichas(data):
+    _, sha = load_json("fichas.json", default={})
+    return save_json("fichas.json", data, sha=sha)
+
+def obtener_fichas_usuario(user_id):
+    data = cargar_fichas()
+    return data.get(str(user_id))

@@ -1,8 +1,5 @@
 # modules/retiros.py
 import logging
-import random
-import os
-import json
 from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -17,45 +14,18 @@ from database import (
     obtener_solicitudes_retiro_pendientes, obtener_solicitudes_retiro_usuario,
     crear_solicitud_retiro, obtener_retiros, guardar_retiros,
     extraer_dinero, registrar_movimiento_banco,
-    obtener_contrasena_retiro  # <-- Importación añadida
+    obtener_contrasena_retiro,
+    agregar_registro_historial_retiro
 )
-from config import DATA_DIR, TOPICO_CONFIRMACION_RETIRO
+from config import TOPICO_CONFIRMACION_RETIRO
 from modules import menu
 from modules.notificaciones import enviar_notificacion
-from database import load_json, save_json
 
 logger = logging.getLogger(__name__)
 
-HISTORIAL_RETIROS_FILE = "historial_retiros.json"
-RUTA_HISTORIAL_RETIROS = os.path.join(DATA_DIR, HISTORIAL_RETIROS_FILE)
-
-def obtener_historial_retiros():
-    data, _ = load_json(HISTORIAL_RETIROS_FILE, default={"registros": []})
-    return data
-
-def guardar_historial_retiros(data):
-    _, sha = load_json(HISTORIAL_RETIROS_FILE, default={"registros": []})
-    return save_json(HISTORIAL_RETIROS_FILE, data, sha=sha)
-
-def agregar_registro_historial_retiro(usuario_id, usuario_nombre, usuario_username,
-                                      admin_id, admin_nombre, monto_fichas):
-    historial = obtener_historial_retiros()
-    registro = {
-        "usuario_id": usuario_id,
-        "usuario_nombre": usuario_nombre,
-        "usuario_username": usuario_username,
-        "admin_id": admin_id,
-        "admin_nombre": admin_nombre,
-        "monto_fichas": monto_fichas,
-        "fecha_confirmacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    historial["registros"].append(registro)
-    guardar_historial_retiros(historial)
-    return registro
-
 # Estados de la conversación
 MONTO_RETIRO = 300
-ESPERANDO_CONTRASENA_RETIRO = 305   # Nuevo estado para pedir contraseña
+ESPERANDO_CONTRASENA_RETIRO = 305
 ESPERANDO_BOTON_FOTO = 304
 ESPERANDO_FOTO_RETIRO = 302
 ESPERANDO_COMPROBANTE = 303
@@ -70,13 +40,37 @@ def obtener_nombre_club(user_id, perfil=None):
         perfil = obtener_perfil(user_id)
     return perfil.get("club_nombre", "Socio") if perfil else "Socio"
 
-# ========== FALLBACKS ==========
+# ========== FALLBACKS (vuelven al menú principal) ==========
 async def cancelar_retiro_conv(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    logger.info("❌ Retiro cancelado por fallback")
+    """Fallback: cancela el retiro y muestra el menú principal."""
+    logger.info("❌ Retiro cancelado por fallback (/cancelar)")
+    context.user_data.pop('retiro_monto', None)
+    context.user_data.pop('retiro_perfil', None)
+    context.user_data.pop('retiro_usuario_id', None)
+    context.user_data.pop('enviando_comprobante', None)
+    try:
+        await menu.mostrar_menu_principal(update, context)
+    except Exception as e:
+        logger.error(f"Error mostrando menú desde fallback cancelar: {e}")
     return ConversationHandler.END
 
 async def volver_menu_retiro_conv(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    logger.info("🔙 Volviendo al menú desde retiro")
+    """Fallback: vuelve al menú principal desde callback menu_volver."""
+    logger.info("🔙 Volviendo al menú desde retiro (callback menu_volver)")
+    query = update.callback_query
+    if query:
+        try:
+            await query.answer()
+        except Exception:
+            pass
+    context.user_data.pop('retiro_monto', None)
+    context.user_data.pop('retiro_perfil', None)
+    context.user_data.pop('retiro_usuario_id', None)
+    context.user_data.pop('enviando_comprobante', None)
+    try:
+        await menu.mostrar_menu_principal(update, context)
+    except Exception as e:
+        logger.error(f"Error mostrando menú desde fallback volver: {e}")
     return ConversationHandler.END
 
 # ========== INICIO ==========
@@ -149,8 +143,8 @@ async def recibir_monto_retiro(update: Update, context: ContextTypes.DEFAULT_TYP
         if monto <= 249:
             await update.message.reply_text("❌ El monto minimo es de 250")
             return MONTO_RETIRO
-        if monto > 5000:
-            await update.message.reply_text("❌ El monto máximo por retiro es 4,000 fichas.")
+        if monto >= 5001:
+            await update.message.reply_text("❌ El monto máximo por retiro es 5,000 fichas.")
             return MONTO_RETIRO
 
         user_id = str(update.effective_user.id)
@@ -159,13 +153,11 @@ async def recibir_monto_retiro(update: Update, context: ContextTypes.DEFAULT_TYP
             await update.message.reply_text("❌ No estás registrado. Usa /start.")
             return ConversationHandler.END
 
-        # Guardar monto para usarlo después
         context.user_data['retiro_monto'] = monto
 
         # ========== VERIFICAR CONTRASEÑA ==========
         password_actual = obtener_contrasena_retiro(user_id)
         if password_actual:
-            # Tiene contraseña → pedirla
             await update.message.reply_text(
                 "🔐 *Ingresa tu contraseña de retiro* para continuar:\n"
                 "_(Puedes cancelar escribiendo /cancelar)_",
@@ -173,7 +165,6 @@ async def recibir_monto_retiro(update: Update, context: ContextTypes.DEFAULT_TYP
             )
             return ESPERANDO_CONTRASENA_RETIRO
         else:
-            # No tiene contraseña → mostrar mensaje para configurar
             await update.message.reply_text(
                 "⚠️ *No tienes contraseña de retiro configurada.*\n\n"
                 "Para retirar fichas, primero debes establecer una contraseña de retiro.\n"
@@ -184,7 +175,6 @@ async def recibir_monto_retiro(update: Update, context: ContextTypes.DEFAULT_TYP
                     [InlineKeyboardButton("❌ Cancelar retiro", callback_data="menu_volver")]
                 ])
             )
-            # Limpiamos datos de retiro para que no queden residuales
             context.user_data.pop('retiro_monto', None)
             context.user_data.pop('retiro_usuario_id', None)
             context.user_data.pop('retiro_perfil', None)
@@ -203,7 +193,6 @@ async def recibir_contrasena_retiro(update: Update, context: ContextTypes.DEFAUL
     password_almacenada = obtener_contrasena_retiro(user_id)
 
     if not password_almacenada:
-        # Esto no debería pasar, pero por si acaso
         await update.message.reply_text("❌ No tienes contraseña configurada. Continúa sin ella.")
         return await mostrar_boton_enviar_foto(update, context)
 
@@ -215,7 +204,6 @@ async def recibir_contrasena_retiro(update: Update, context: ContextTypes.DEFAUL
         )
         return ESPERANDO_CONTRASENA_RETIRO
 
-    # Contraseña correcta → continuar
     await update.message.reply_text("✅ Contraseña verificada. Continúa con el retiro.")
     return await mostrar_boton_enviar_foto(update, context)
 
@@ -248,12 +236,10 @@ async def mostrar_boton_enviar_foto(update, context):
 
 # ========== BOTÓN "ENVIAR FOTO" ==========
 async def enviar_foto_retiro_inicio(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Maneja el botón de enviar foto, muestra el mensaje para que el usuario envíe la foto."""
     logger.info("📸 enviar_foto_retiro_inicio() llamado")
     query = update.callback_query
     await query.answer()
 
-    # Verificar que exista el monto y perfil
     monto = context.user_data.get('retiro_monto')
     perfil = context.user_data.get('retiro_perfil')
     if not monto or not perfil:
@@ -303,7 +289,6 @@ async def recibir_foto_retiro_handler(update: Update, context: ContextTypes.DEFA
     telefono = perfil.get("telefono", "No registrado")
     nombre_club = perfil.get("club_nombre", "Socio")
 
-    # Crear la solicitud con la foto incluida
     solicitud = crear_solicitud_retiro(
         usuario_id=user_id,
         usuario_nombre=nombre_club,
@@ -314,7 +299,6 @@ async def recibir_foto_retiro_handler(update: Update, context: ContextTypes.DEFA
     solicitud_id = solicitud["id"]
     actualizar_solicitud_retiro(solicitud_id, {"foto_id": file_id})
 
-    # Notificar a TODOS los administradores con la foto y botones
     admins = obtener_admins()
     for admin_id in admins:
         if str(admin_id) == user_id:
@@ -349,7 +333,6 @@ async def recibir_foto_retiro_handler(update: Update, context: ContextTypes.DEFA
         except Exception as e:
             logger.error(f"❌ Error enviando foto a admin {admin_id}: {e}")
 
-    # Mensaje al usuario
     await update.message.reply_text(
         f"✅ *SOLICITUD DE RETIRO ENVIADA*\n\n"
         f"🆔 ID: <code>{solicitud_id}</code>\n"
@@ -361,7 +344,6 @@ async def recibir_foto_retiro_handler(update: Update, context: ContextTypes.DEFA
         parse_mode="Markdown"
     )
 
-    # Limpiar datos temporales
     context.user_data.pop('retiro_monto', None)
     context.user_data.pop('retiro_perfil', None)
     context.user_data.pop('retiro_usuario_id', None)
@@ -396,21 +378,41 @@ async def confirmar_retiro(update: Update, context: ContextTypes.DEFAULT_TYPE):
         usuario_id = solicitud.get("usuario_id")
         monto_fichas = solicitud.get("monto_fichas")
 
-        # ========== ACTUALIZAR SOLICITUD ==========
+        admin_perfil = obtener_perfil(admin_id)
+        admin_nombre = admin_perfil.get("club_nombre", "Admin") if admin_perfil else "Admin"
+
+        # ============================================================
+        # 💰 PRIMERO: VERIFICAR Y EJECUTAR EL DESCUENTO DEL BANCO
+        # Si falla, NO se completa la solicitud. Se aborta.
+        # ============================================================
+        exito, mensaje_banco, desc_saldo, desc_fondo = extraer_dinero(admin_id, monto_fichas)
+        if not exito:
+            logger.error(f"❌ Banco sin saldo suficiente para retiro {solicitud_id}: {mensaje_banco}")
+            await query.message.reply_text(
+                f"❌ *NO SE PUDO CONFIRMAR EL RETIRO*\n\n"
+                f"🆔 ID: <code>{solicitud_id}</code>\n"
+                f"💰 Monto: <b>{monto_fichas:,}</b> fichas\n\n"
+                f"⚠️ *Saldo insuficiente en el banco.*\n"
+                f"El admin no tiene fondos suficientes para procesar este retiro.\n\n"
+                f"📌 La solicitud queda en estado *pendiente*.\n"
+                f"💡 Recarga fondos con '🏦 Banco → ➕ Agregar fondo' y vuelve a intentarlo.",
+                parse_mode="Markdown"
+            )
+            return
+
+        # ============================================================
+        # AHORA SÍ: ACTUALIZAR SOLICITUD Y REGISTRAR HISTORIAL
+        # ============================================================
         actualizar_solicitud_retiro(solicitud_id, {
             "estado": "completada",
             "admin_asignado": admin_id,
             "fecha_confirmacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         })
 
-        # ========== OBTENER PERFILES ==========
         usuario_perfil = obtener_perfil(usuario_id)
         usuario_nombre = usuario_perfil.get("club_nombre", "Socio") if usuario_perfil else "Socio"
         usuario_username = usuario_perfil.get("telegram_username", "sin_username") if usuario_perfil else "sin_username"
-        admin_perfil = obtener_perfil(admin_id)
-        admin_nombre = admin_perfil.get("club_nombre", "Admin") if admin_perfil else "Admin"
 
-        # ========== REGISTRAR EN HISTORIAL DE RETIROS ==========
         agregar_registro_historial_retiro(
             usuario_id=usuario_id,
             usuario_nombre=usuario_nombre,
@@ -421,25 +423,18 @@ async def confirmar_retiro(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         logger.info(f"📜 Registro añadido al historial de retiros")
 
-        # ============================================================
-        # 💰 ACTUALIZAR BANCO (egreso por retiro, con descuento de fondo si necesario)
-        # ============================================================
-        exito, mensaje_banco, desc_saldo, desc_fondo = extraer_dinero(admin_id, monto_fichas)
-        if exito:
-            registrar_movimiento_banco(
-                tipo="retiro",
-                origen_id=admin_id,
-                origen_nombre=admin_nombre,
-                destino_id=usuario_id,
-                destino_nombre=usuario_nombre,
-                monto=monto_fichas,
-                detalle=f"Retiro confirmado por {admin_nombre}",
-                descuento_saldo=desc_saldo,
-                descuento_fondo=desc_fondo
-            )
-            logger.info(f"💰 Banco actualizado: retiro de {monto_fichas} (saldo: {desc_saldo}, fondo: {desc_fondo})")
-        else:
-            logger.error(f"❌ Error al actualizar banco para retiro {solicitud_id}: {mensaje_banco}")
+        registrar_movimiento_banco(
+            tipo="retiro",
+            origen_id=admin_id,
+            origen_nombre=admin_nombre,
+            destino_id=usuario_id,
+            destino_nombre=usuario_nombre,
+            monto=monto_fichas,
+            detalle=f"Retiro confirmado por {admin_nombre}",
+            descuento_saldo=desc_saldo,
+            descuento_fondo=desc_fondo
+        )
+        logger.info(f"💰 Banco actualizado: retiro de {monto_fichas} (saldo: {desc_saldo}, fondo: {desc_fondo})")
 
         # ============================================================
         # 📢 NOTIFICACIÓN AL GRUPO (TÓPICO RETIROS)
@@ -459,7 +454,7 @@ async def confirmar_retiro(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
         # ============================================================
-        # 📝 EDITAR CAPTION DE LA FOTO (con protección)
+        # 📝 EDITAR CAPTION DE LA FOTO
         # ============================================================
         try:
             caption_text = query.message.caption or ""
@@ -598,23 +593,23 @@ async def solicitar_comprobante(update: Update, context: ContextTypes.DEFAULT_TY
     logger.info("📸 solicitar_comprobante() llamado")
     query = update.callback_query
     await query.answer()
-    
+
     solicitud_id = query.data.replace("retiros_comprobante_", "")
     solicitud = obtener_solicitud_retiro_por_id(solicitud_id)
     if not solicitud:
         await query.edit_message_text("❌ Solicitud no encontrada.")
         return
-    
+
     admin_id = solicitud.get("admin_asignado")
     if not admin_id:
         await query.edit_message_text("❌ No hay administrador asignado a esta solicitud.")
         return
-    
+
     await query.edit_message_text(
         "📸 *Solicitud de comprobante enviada.*\n\n"
         "El administrador recibirá tu solicitud y te enviará el comprobante en breve."
     )
-    
+
     try:
         await context.bot.send_message(
             chat_id=int(admin_id),
@@ -637,18 +632,18 @@ async def enviar_comprobante(update: Update, context: ContextTypes.DEFAULT_TYPE)
     logger.info("📤 enviar_comprobante() llamado")
     query = update.callback_query
     await query.answer()
-    
+
     admin_id = str(query.from_user.id)
     if not es_admin(admin_id):
         await query.answer("⛔ Acceso denegado.", show_alert=True)
-        return
-    
+        return ConversationHandler.END
+
     solicitud_id = query.data.replace("retiros_enviar_comprobante_", "")
     solicitud = obtener_solicitud_retiro_por_id(solicitud_id)
     if not solicitud:
         await query.edit_message_text("❌ Solicitud no encontrada.")
-        return
-    
+        return ConversationHandler.END
+
     context.user_data['enviando_comprobante'] = solicitud_id
     await query.edit_message_text(
         "📤 *Enviar comprobante*\n\n"
@@ -664,33 +659,33 @@ async def recibir_comprobante_handler(update: Update, context: ContextTypes.DEFA
     if not solicitud_id:
         await update.message.reply_text("❌ No hay solicitud de comprobante activa.")
         return ConversationHandler.END
-    
+
     solicitud = obtener_solicitud_retiro_por_id(solicitud_id)
     if not solicitud:
         await update.message.reply_text("❌ Solicitud no encontrada.")
         context.user_data.pop('enviando_comprobante', None)
         return ConversationHandler.END
-    
+
     admin_id = str(update.effective_user.id)
     if not es_admin(admin_id):
         await update.message.reply_text("❌ Solo administradores pueden enviar comprobantes.")
         context.user_data.pop('enviando_comprobante', None)
         return ConversationHandler.END
-    
+
     usuario_id = solicitud.get("usuario_id")
     if not usuario_id:
         await update.message.reply_text("❌ El usuario no está especificado en la solicitud.")
         context.user_data.pop('enviando_comprobante', None)
         return ConversationHandler.END
-    
+
     if not update.message.photo:
         await update.message.reply_text("❌ Por favor, envía una foto como comprobante.")
         return ESPERANDO_COMPROBANTE
-    
+
     photo = update.message.photo[-1]
     file_id = photo.file_id
     caption = update.message.caption or "📸 Comprobante de retiro"
-    
+
     try:
         await context.bot.send_photo(
             chat_id=int(usuario_id),
@@ -702,11 +697,11 @@ async def recibir_comprobante_handler(update: Update, context: ContextTypes.DEFA
     except Exception as e:
         logger.error(f"❌ Error enviando comprobante al usuario {usuario_id}: {e}")
         await update.message.reply_text(f"❌ Error al enviar el comprobante: {str(e)[:200]}")
-    
+
     context.user_data.pop('enviando_comprobante', None)
     return ConversationHandler.END
 
-# ========== CALLBACK CENTRAL (solo para confirmar/cancelar/comprobante) ==========
+# ========== CALLBACK CENTRAL ==========
 async def callback_retiros(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data

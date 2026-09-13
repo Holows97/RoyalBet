@@ -1,29 +1,18 @@
 # modules/fichas.py
 import logging
-import json
-import os
 import random
 from datetime import datetime
 from telegram import Update
 from telegram.ext import ContextTypes
-from config import FICHAS_FILE
+
+from database import (
+    cargar_fichas,
+    guardar_fichas,
+    obtener_fichas_usuario as db_obtener_fichas_usuario,
+    es_admin
+)
 
 logger = logging.getLogger(__name__)
-
-# ========== PERSISTENCIA ==========
-def cargar_fichas():
-    if os.path.exists(FICHAS_FILE):
-        with open(FICHAS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
-
-def guardar_fichas(data):
-    with open(FICHAS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
-
-def obtener_fichas_usuario(user_id):
-    data = cargar_fichas()
-    return data.get(str(user_id))
 
 # ========== SCRAPING (MOCK) ==========
 def scrapear_clubgg():
@@ -64,6 +53,11 @@ def actualizar_desde_clubgg():
         logger.error(f"❌ Error en actualización de fichas: {e}")
         return False
 
+# ========== WRAPPER PARA MANTENER COMPATIBILIDAD ==========
+def obtener_fichas_usuario(user_id):
+    """Alias local que delega a database.py."""
+    return db_obtener_fichas_usuario(user_id)
+
 # ========== COMANDOS ==========
 async def cmd_mis_fichas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)
@@ -96,7 +90,6 @@ async def cmd_ranking(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_actualizar_fichas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Comando para forzar actualización (solo admin)."""
-    from database import es_admin
     if not es_admin(str(update.effective_user.id)):
         await update.message.reply_text("⛔ No tienes permiso.")
         return
@@ -108,7 +101,20 @@ async def cmd_actualizar_fichas(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text("❌ Error al actualizar. Revisa los logs.")
 
 def init_fichas():
-    """Crea el archivo si no existe."""
-    if not os.path.exists(FICHAS_FILE):
-        guardar_fichas({})
-        logger.info("📁 Archivo fichas.json creado.")
+    """Crea el archivo si no existe (usando database, respeta GitHub)."""
+    try:
+        data = cargar_fichas()
+        if not data:
+            guardar_fichas({})
+            logger.info("📁 Archivo fichas.json inicializado (vía database).")
+    except Exception as e:
+        logger.error(f"❌ Error al inicializar fichas: {e}")
+
+__all__ = [
+    'cmd_mis_fichas',
+    'cmd_ranking',
+    'cmd_actualizar_fichas',
+    'actualizar_desde_clubgg',
+    'obtener_fichas_usuario',
+    'init_fichas',
+]

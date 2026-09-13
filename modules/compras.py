@@ -1,8 +1,5 @@
 # modules/compras.py
 import logging
-import random
-import os
-import json
 from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, MessageHandler, filters, CallbackQueryHandler
@@ -12,42 +9,15 @@ from database import (
     obtener_compras, guardar_compras, crear_solicitud_compra,
     obtener_solicitud_por_id, actualizar_solicitud,
     obtener_solicitudes_pendientes, obtener_solicitudes_usuario,
-    es_admin, obtener_admins
+    es_admin, obtener_admins,
+    agregar_registro_historial_compra,
+    registrar_ingreso, registrar_movimiento_banco
 )
-from config import DATA_DIR, TOPICO_CONFIRMACION_COMPRA
+from config import TOPICO_CONFIRMACION_COMPRA
 from modules import menu
 from modules.notificaciones import enviar_notificacion
-from database import registrar_ingreso, registrar_movimiento_banco
-
-from database import load_json, save_json
 
 logger = logging.getLogger(__name__)
-
-HISTORIAL_FILE = "historial_compras.json"
-RUTA_HISTORIAL = os.path.join(DATA_DIR, HISTORIAL_FILE)
-
-def obtener_historial():
-    data, _ = load_json(HISTORIAL_FILE, default={"registros": []})
-    return data
-
-def guardar_historial(data):
-    _, sha = load_json(HISTORIAL_FILE, default={"registros": []})
-    return save_json(HISTORIAL_FILE, data, sha=sha)
-
-def agregar_registro_historial(usuario_id, usuario_nombre, usuario_username, admin_id, admin_nombre, monto_fichas):
-    historial = obtener_historial()
-    registro = {
-        "usuario_id": usuario_id,
-        "usuario_nombre": usuario_nombre,
-        "usuario_username": usuario_username,
-        "admin_id": admin_id,
-        "admin_nombre": admin_nombre,
-        "monto_fichas": monto_fichas,
-        "fecha_confirmacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    historial["registros"].append(registro)
-    guardar_historial(historial)
-    return registro
 
 MONTO_COMPRA = 100
 ESPERANDO_FOTO_COMPRA = 102
@@ -62,13 +32,37 @@ def obtener_nombre_club(user_id, perfil=None):
         perfil = obtener_perfil(user_id)
     return perfil.get("club_nombre", "Socio") if perfil else "Socio"
 
-# ========== FUNCIONES ASÍNCRONAS PARA FALLBACKS ==========
+# ========== FALLBACKS (vuelven al menú principal) ==========
 async def cancelar_compra_conv(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    logger.info("❌ Compra cancelada por fallback (comando /cancelar)")
+    """Fallback: cancela la compra y muestra el menú principal."""
+    logger.info("❌ Compra cancelada por fallback (/cancelar)")
+    context.user_data.pop('compra_admin_ids', None)
+    context.user_data.pop('compra_usuario_id', None)
+    context.user_data.pop('compra_perfil', None)
+    context.user_data.pop('solicitud_compra_foto_id', None)
+    try:
+        await menu.mostrar_menu_principal(update, context)
+    except Exception as e:
+        logger.error(f"Error mostrando menú desde fallback cancelar compra: {e}")
     return ConversationHandler.END
 
 async def volver_menu_compra_conv(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fallback: vuelve al menú principal desde callback menu_volver."""
     logger.info("🔙 Volviendo al menú desde compra (callback menu_volver)")
+    query = update.callback_query
+    if query:
+        try:
+            await query.answer()
+        except Exception:
+            pass
+    context.user_data.pop('compra_admin_ids', None)
+    context.user_data.pop('compra_usuario_id', None)
+    context.user_data.pop('compra_perfil', None)
+    context.user_data.pop('solicitud_compra_foto_id', None)
+    try:
+        await menu.mostrar_menu_principal(update, context)
+    except Exception as e:
+        logger.error(f"Error mostrando menú desde fallback volver compra: {e}")
     return ConversationHandler.END
 
 # ========== FUNCIONES PRINCIPALES ==========
@@ -160,8 +154,8 @@ async def recibir_monto_compra(update: Update, context: ContextTypes.DEFAULT_TYP
         if monto <= 49:
             await update.message.reply_text("❌ El monto minimo es 50.")
             return MONTO_COMPRA
-        if monto > 4000:
-            await update.message.reply_text("❌ El monto máximo es 4,000 fichas.")
+        if monto >= 5001:
+            await update.message.reply_text("❌ El monto máximo es 5,000 fichas.")
             return MONTO_COMPRA
 
         user_id = str(update.effective_user.id)
@@ -203,7 +197,7 @@ async def recibir_monto_compra(update: Update, context: ContextTypes.DEFAULT_TYP
                         f"🔹 <i>Una vez tomada, el usuario recibirá tus datos para hacer la transferencia.</i>"
                     ),
                     parse_mode="Markdown",
-                    reply_markup=InlineKeyboardMarkup([[ 
+                    reply_markup=InlineKeyboardMarkup([[
                         InlineKeyboardButton("📥 TOMAR SOLICITUD", callback_data=f"compras_tomar_{solicitud_id}")
                     ]])
                 )
@@ -250,7 +244,6 @@ async def tomar_solicitud_compra(update: Update, context: ContextTypes.DEFAULT_T
             await query.answer("❌ Solo administradores pueden tomar solicitudes.", show_alert=True)
             return
 
-        # Si no se pasó ID, extraer del callback_data
         if solicitud_id is None:
             solicitud_id = query.data.replace("compras_tomar_", "")
             if not solicitud_id or solicitud_id == query.data:
@@ -349,16 +342,16 @@ async def enviar_foto_compra_inicio(update: Update, context: ContextTypes.DEFAUL
     await query.answer()
     user_id = str(query.from_user.id)
     solicitud_id = query.data.replace("compras_enviar_foto_", "")
-    
+
     solicitud = obtener_solicitud_por_id(solicitud_id)
     if not solicitud:
         await query.edit_message_text("❌ Solicitud no encontrada.")
         return ConversationHandler.END
-    
+
     if solicitud.get("usuario_id") != user_id:
         await query.answer("❌ Esta solicitud no te pertenece.", show_alert=True)
         return ConversationHandler.END
-    
+
     if solicitud.get("estado") != "esperando_foto":
         estado = solicitud.get("estado")
         await query.edit_message_text(
@@ -366,9 +359,9 @@ async def enviar_foto_compra_inicio(update: Update, context: ContextTypes.DEFAUL
             "Si crees que es un error, contacta a un administrador."
         )
         return ConversationHandler.END
-    
+
     context.user_data['solicitud_compra_foto_id'] = solicitud_id
-    
+
     mensaje = (
         f"📸 *ENVÍA TU CAPTURA DE TRANSFERENCIA*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -390,18 +383,18 @@ async def recibir_foto_compra_handler(update: Update, context: ContextTypes.DEFA
     if not solicitud_id:
         await update.message.reply_text("❌ No hay solicitud activa. Vuelve a intentarlo.")
         return ConversationHandler.END
-    
+
     solicitud = obtener_solicitud_por_id(solicitud_id)
     if not solicitud:
         await update.message.reply_text("❌ Solicitud no encontrada.")
         context.user_data.pop('solicitud_compra_foto_id', None)
         return ConversationHandler.END
-    
+
     if solicitud.get("usuario_id") != user_id:
         await update.message.reply_text("❌ Esta solicitud no te pertenece.")
         context.user_data.pop('solicitud_compra_foto_id', None)
         return ConversationHandler.END
-    
+
     if solicitud.get("estado") != "esperando_foto":
         await update.message.reply_text(
             f"❌ Esta solicitud ya no está en 'esperando_foto' (estado: {solicitud.get('estado')}).\n"
@@ -409,7 +402,7 @@ async def recibir_foto_compra_handler(update: Update, context: ContextTypes.DEFA
         )
         context.user_data.pop('solicitud_compra_foto_id', None)
         return ConversationHandler.END
-    
+
     admin_id = solicitud.get("admin_asignado")
     if not admin_id:
         admins = obtener_admins()
@@ -419,13 +412,13 @@ async def recibir_foto_compra_handler(update: Update, context: ContextTypes.DEFA
             context.user_data.pop('solicitud_compra_foto_id', None)
             return ConversationHandler.END
         actualizar_solicitud(solicitud_id, {"admin_asignado": admin_id})
-    
+
     photo = update.message.photo[-1]
     file = await photo.get_file()
     file_id = file.file_id
-    
+
     actualizar_solicitud(solicitud_id, {"foto_id": file_id, "estado": "foto_enviada"})
-    
+
     try:
         await context.bot.send_photo(
             chat_id=int(admin_id),
@@ -486,14 +479,14 @@ async def recibir_foto_compra_handler(update: Update, context: ContextTypes.DEFA
                 )
                 context.user_data.pop('solicitud_compra_foto_id', None)
                 return ConversationHandler.END
-    
+
     await update.message.reply_text(
         f"✅ *CAPTURA ENVIADA*\n\n"
         f"📸 Tu captura de transferencia ha sido enviada al administrador.\n"
         f"⏳ El administrador verificará el pago y confirmará tu compra.\n"
         f"Recibirás una notificación cuando sea confirmada."
     )
-    
+
     context.user_data.pop('solicitud_compra_foto_id', None)
     return ConversationHandler.END
 
@@ -536,7 +529,7 @@ async def confirmar_compra(update: Update, context: ContextTypes.DEFAULT_TYPE):
         admin_perfil = obtener_perfil(admin_id)
         admin_nombre = admin_perfil.get("club_nombre", "Admin") if admin_perfil else "Admin"
 
-        agregar_registro_historial(
+        agregar_registro_historial_compra(
             usuario_id=usuario_id,
             usuario_nombre=usuario_nombre,
             usuario_username=usuario_username,
@@ -544,17 +537,23 @@ async def confirmar_compra(update: Update, context: ContextTypes.DEFAULT_TYPE):
             admin_nombre=admin_nombre,
             monto_fichas=monto_fichas
         )
-        
-        registrar_ingreso(admin_id, monto_fichas)  # Aumenta recibido
+
+        registrar_ingreso(admin_id, monto_fichas)  # Aumenta recibido del admin
+
+        # ============================================================
+        # 💰 MOVIMIENTO DE BANCO
+        # El usuario "paga" (origen) → el admin "recibe" (destino)
+        # El admin recibe el monto íntegro como saldo (no fondo)
+        # ============================================================
         registrar_movimiento_banco(
             tipo="compra",
-            origen_id=admin_id,
-            origen_nombre=admin_nombre,
-            destino_id=usuario_id,
-            destino_nombre=usuario_nombre,
+            origen_id=usuario_id,
+            origen_nombre=usuario_nombre,
+            destino_id=admin_id,
+            destino_nombre=admin_nombre,
             monto=monto_fichas,
             detalle=f"Compra confirmada por {admin_nombre}",
-            descuento_saldo=monto_fichas,
+            descuento_saldo=0,
             descuento_fondo=0
         )
         logger.info(f"📜 Registro añadido al historial: {usuario_id} compró {monto_fichas} fichas con admin {admin_id}")
@@ -575,7 +574,7 @@ async def confirmar_compra(update: Update, context: ContextTypes.DEFAULT_TYPE):
             topic_id=TOPICO_CONFIRMACION_COMPRA,
             parse_mode='Markdown'
         )
-        
+
         try:
             await query.edit_message_caption(
                 caption=query.message.caption + "\n\n✅ *COMPRA CONFIRMADA POR EL ADMIN*",
