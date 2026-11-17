@@ -1,0 +1,27 @@
+# Dependencias
+# node_modules/
+# **/node_modules/
+
+# Variables de entorno / secretos
+.env
+.env.*
+*.env
+notepad .env
+
+# Builds y logs
+dist/
+build/
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# Datos sensibles locales (descomenta si decides no versionar data/)
+# data/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
