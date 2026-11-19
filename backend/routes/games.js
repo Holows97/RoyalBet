@@ -6,6 +6,14 @@ const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
 const { getGames, getGameById, LATE_REG_MS } = require('../services/futures');
 const { getSeats } = require('../services/practice-table');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const {
+  validateGameRegister, validateBuyIn, validateCashOut, validateProcessRake,
+} = require('../middlewares/validators');
+// ===========================================================
+
 
 // ============================================================
 // CONFIGURACIÓN DE CASUAL ROOMS
@@ -208,7 +216,7 @@ router.get('/futures-games', (req, res) => {
     res.json(gamesConPremios);
 });
 
-router.post('/futures-games/register', verifyToken, async (req, res) => {
+router.post('/futures-games/register', verifyToken, validateGameRegister, async (req, res) => {
     const { gameId } = req.body;
     const userId = req.user.id;
 
@@ -257,7 +265,7 @@ router.post('/futures-games/register', verifyToken, async (req, res) => {
 // y RECHAZA explícitamente la Sala de Práctica (no debe cobrar NTX-20).
 // También permite RE-BUYS: un jugador que se quedó sin fichas y está en
 // modo espectador puede volver a comprar fichas sin problema.
-router.post('/poker/buy-in', verifyToken, async (req, res) => {
+router.post('/poker/buy-in', verifyToken, validateBuyIn, async (req, res) => {
     const { amount, tableId } = req.body;
     const userId = req.user.id;
 
@@ -311,7 +319,7 @@ router.post('/poker/buy-in', verifyToken, async (req, res) => {
 // 🔥 FIX CRÍTICO DE SEGURIDAD: añadido verifyToken.
 // Antes cualquiera podía acreditar NTX-20 a cualquier userId sin autenticarse.
 // El userId se obtiene del token, NO del body (evita suplantación).
-router.post('/poker/cash-out', verifyToken, async (req, res) => {
+router.post('/poker/cash-out', verifyToken, validateCashOut, async (req, res) => {
     const { amount } = req.body;
     const userId = req.user.id; // ✅ userId seguro desde el JWT
 
@@ -337,7 +345,7 @@ router.post('/poker/cash-out', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/poker/process-rake', async (req, res) => {
+router.post('/poker/process-rake', validateProcessRake, async (req, res) => {
     const { rakeAmount, playerId } = req.body;
     if (!rakeAmount || !playerId || rakeAmount <= 0) {
         return res.status(400).json({ error: 'Datos invalidos para procesar el rake' });

@@ -4,6 +4,13 @@ const router = express.Router();
 const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
 const { enviarCodigoRetiro, enviarCodigoTransferencia } = require('../utils/email');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const {
+  validateDeposit, validateWithdraw, validateWithdrawVerify,
+  validateTransferLegacy, validateTransferRequest, validateTransferVerify,
+} = require('../middlewares/validators');
 
 router.get('/wallet', verifyToken, async (req, res) => {
     const [wallets] = await pool.query('SELECT balance_ntx FROM wallets WHERE user_id = ?', [req.user.id]);
@@ -22,7 +29,7 @@ router.get('/wallet/admin-details', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/wallet/deposit', verifyToken, async (req, res) => {
+router.post('/wallet/deposit', verifyToken, validateDeposit, async (req, res) => {
     const { amount_cup, transaction_id } = req.body;
     const userId = req.user.id;
 
@@ -44,7 +51,7 @@ router.post('/wallet/deposit', verifyToken, async (req, res) => {
 
 // ?? PASO 1 del retiro: valida PIN + saldo, genera c車digo, env赤a correo.
 // NO descuenta saldo ni crea la solicitud todav赤a.
-router.post('/wallet/withdraw', verifyToken, async (req, res) => {
+router.post('/wallet/withdraw', verifyToken, validateWithdraw, async (req, res) => {
     const { amount_ntx, card_number, holder_name, bank_name, pin } = req.body;
     const userId = req.user.id;
     const amount = Number(amount_ntx);
@@ -100,7 +107,7 @@ router.post('/wallet/withdraw', verifyToken, async (req, res) => {
 
 // ?? PASO 2 del retiro: valida c車digo, descuenta saldo, crea la solicitud.
 // Usa los datos guardados en la DB (no los que manda el cliente).
-router.post('/wallet/withdraw/verify', verifyToken, async (req, res) => {
+router.post('/wallet/withdraw/verify', verifyToken, validateWithdrawVerify, async (req, res) => {
     const { code } = req.body;
     const userId = req.user.id;
 
@@ -150,7 +157,7 @@ router.post('/wallet/withdraw/verify', verifyToken, async (req, res) => {
 
 // ?? FLUJO VIEJO DE TRANSFERENCIA (por username, sin PIN ni correo).
 // Se mantiene por compatibilidad, pero el frontend ya NO lo usa.
-router.post('/wallet/transfer', verifyToken, async (req, res) => {
+router.post('/wallet/transfer', verifyToken, validateTransferLegacy, async (req, res) => {
     const { receiverUsername, amount } = req.body;
     const senderId = req.user.id;
 
@@ -186,7 +193,7 @@ router.post('/wallet/transfer', verifyToken, async (req, res) => {
 // ?? NUEVO FLUJO DE TRANSFERENCIA CON VALIDACI車N DE 24 HORAS
 // ==========================================
 
-router.post('/wallet/transfer/request', verifyToken, async (req, res) => {
+router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, async (req, res) => {
     const { receiverUniqueId, amount, pin } = req.body;
     const senderId = req.user.id;
     const amountNum = Number(amount);
@@ -287,7 +294,7 @@ router.post('/wallet/transfer/request', verifyToken, async (req, res) => {
 });
 
 // ?? PASO 3 del nuevo flujo: valida c車digo, ejecuta la transferencia at車micamente.
-router.post('/wallet/transfer/verify', verifyToken, async (req, res) => {
+router.post('/wallet/transfer/verify', verifyToken, validateTransferVerify, async (req, res) => {
     const { receiverUniqueId, amount, code } = req.body;
     const senderId = req.user.id;
     const amountNum = Number(amount);

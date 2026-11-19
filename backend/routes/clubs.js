@@ -3,8 +3,15 @@ const router = express.Router();
 
 const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const {
+  validateClubCreate, validateClubJoin, validateClubUpdate,
+  validateClubDiscord, validateTemplateOrTable, validateIdParam,
+} = require('../middlewares/validators');
 
-router.post('/clubs/create', verifyToken, async (req, res) => {
+router.post('/clubs/create', verifyToken, validateClubCreate, async (req, res) => {
     const { name } = req.body;
     const owner_id = req.user.id;
 
@@ -38,7 +45,7 @@ router.post('/clubs/create', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/clubs/join', verifyToken, async (req, res) => {
+router.post('/clubs/join', verifyToken, validateClubJoin, async (req, res) => {
     const { code } = req.body;
     const user_id = req.user.id;
 
@@ -95,7 +102,7 @@ router.get('/clubs/my-club', verifyToken, async (req, res) => {
     }
 });
 
-router.put('/clubs/update', verifyToken, async (req, res) => {
+router.put('/clubs/update', verifyToken, validateClubUpdate, async (req, res) => {
     const { name, description, avatar_url } = req.body;
     const user_id = req.user.id;
 
@@ -114,7 +121,7 @@ router.put('/clubs/update', verifyToken, async (req, res) => {
     }
 });
 
-router.put('/clubs/discord-settings', verifyToken, async (req, res) => {
+router.put('/clubs/discord-settings', verifyToken, validateClubDiscord, async (req, res) => {
     const { discord_client_id, discord_client_secret, discord_redirect_uri } = req.body;
     const user_id = req.user.id;
 
@@ -133,7 +140,7 @@ router.put('/clubs/discord-settings', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/clubs/save-template', verifyToken, async (req, res) => {
+router.post('/clubs/save-template', verifyToken, validateTemplateOrTable, async (req, res) => {
     const { title, type, mode, settings } = req.body;
     try {
         const [memberships] = await pool.query('SELECT club_id FROM club_members WHERE user_id = ? AND role = "owner"', [req.user.id]);
@@ -164,7 +171,7 @@ router.get('/clubs/templates', verifyToken, async (req, res) => {
     }
 });
 
-router.delete('/clubs/templates/:id', verifyToken, async (req, res) => {
+router.delete('/clubs/templates/:id', verifyToken, validateIdParam, async (req, res) => {
     const template_id = req.params.id;
     try {
         const [memberships] = await pool.query('SELECT club_id FROM club_members WHERE user_id = ? AND role = "owner"', [req.user.id]);
@@ -178,7 +185,7 @@ router.delete('/clubs/templates/:id', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/clubs/tables', verifyToken, async (req, res) => {
+router.post('/clubs/tables', verifyToken, validateTemplateOrTable, async (req, res) => {
     const { title, type, mode, settings } = req.body;
     try {
         const [memberships] = await pool.query('SELECT club_id FROM club_members WHERE user_id = ? AND role = "owner"', [req.user.id]);
@@ -212,7 +219,7 @@ router.get('/clubs/tables', verifyToken, async (req, res) => {
     }
 });
 
-router.delete('/clubs/tables/:id', verifyToken, async (req, res) => {
+router.delete('/clubs/tables/:id', verifyToken, validateIdParam, async (req, res) => {
     const table_id = req.params.id;
     try {
         const [memberships] = await pool.query('SELECT club_id FROM club_members WHERE user_id = ? AND role = "owner"', [req.user.id]);

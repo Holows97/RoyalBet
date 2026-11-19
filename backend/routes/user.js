@@ -4,6 +4,14 @@ const bcrypt = require('bcryptjs');
 
 const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const {
+  validateProfileUpdate, validatePhoneUpdate, validatePasswordChange,
+  validatePayPin, validatePayPinToggle, validateBankData,
+  validateIdParam, validateUniqueIdParam,
+} = require('../middlewares/validators');
 
 router.get('/user/profile', verifyToken, async (req, res) => {
     try {
@@ -19,7 +27,7 @@ router.get('/user/profile', verifyToken, async (req, res) => {
     }
 });
 
-router.put('/user/profile', verifyToken, async (req, res) => {
+router.put('/user/profile', verifyToken, validateProfileUpdate, async (req, res) => {
     const { username, email, phone, avatar_url } = req.body;
     try {
         // 1. Obtener el correo actual para saber si cambio
@@ -51,7 +59,7 @@ router.put('/user/profile', verifyToken, async (req, res) => {
 });
 
 // ?? NUEVA RUTA PARA ACTUALIZAR EL TELeFONO
-router.put('/user/phone', verifyToken, async (req, res) => {
+router.put('/user/phone', verifyToken, validatePhoneUpdate, async (req, res) => {
     const { phone } = req.body;
     if (!phone) return res.status(400).json({ error: 'El numero de telefono es obligatorio' });
 
@@ -222,7 +230,7 @@ router.post('/user/referral-earnings/claim', verifyToken, async (req, res) => {
     }
 });
 
-router.put('/user/password', verifyToken, async (req, res) => {
+router.put('/user/password', verifyToken, validatePasswordChange, async (req, res) => {
     const { oldPassword, newPassword } = req.body;
     if (!oldPassword || !newPassword) return res.status(400).json({ error: 'Ambas contrasenas son obligatorias' });
 
@@ -242,7 +250,7 @@ router.put('/user/password', verifyToken, async (req, res) => {
 });
 
 // ?? ACTUALIZADO: Guarda la fecha en que se cambio el PIN
-router.put('/user/paypin', verifyToken, async (req, res) => {
+router.put('/user/paypin', verifyToken, validatePayPin, async (req, res) => {
     const { pin } = req.body;
     if (!pin || pin.length < 4) return res.status(400).json({ error: 'El PIN debe tener al menos 4 digitos' });
     try {
@@ -256,7 +264,7 @@ router.put('/user/paypin', verifyToken, async (req, res) => {
     }
 });
 
-router.put('/user/paypin/toggle', verifyToken, async (req, res) => {
+router.put('/user/paypin/toggle', verifyToken, validatePayPinToggle, async (req, res) => {
     const { enabled } = req.body;
     try {
         await pool.query('UPDATE users SET pay_pin_enabled = ? WHERE id = ?', [enabled, req.user.id]);
@@ -276,7 +284,7 @@ router.get('/user/bank-data', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/user/bank-data', verifyToken, async (req, res) => {
+router.post('/user/bank-data', verifyToken, validateBankData, async (req, res) => {
     const { card_number, phone, holder_name, bank_name } = req.body;
     if (!card_number || !phone || !holder_name || !bank_name) {
         return res.status(400).json({ error: 'Todos los campos son obligatorios' });
@@ -328,7 +336,7 @@ router.get('/user/notifications/unread-count', verifyToken, async (req, res) => 
     }
 });
 
-router.post('/user/notifications/:id/read', verifyToken, async (req, res) => {
+router.post('/user/notifications/:id/read', verifyToken, validateIdParam, async (req, res) => {
     try {
         const [result] = await pool.query(
             `UPDATE user_notifications SET is_read = 1 WHERE id = ? AND user_id = ?`,
@@ -355,7 +363,7 @@ router.post('/user/notifications/read-all', verifyToken, async (req, res) => {
     }
 });
 
-router.delete('/user/notifications/:id', verifyToken, async (req, res) => {
+router.delete('/user/notifications/:id', verifyToken, validateIdParam, async (req, res) => {
     try {
         const [result] = await pool.query(
             `DELETE FROM user_notifications WHERE id = ? AND user_id = ?`,
@@ -372,7 +380,7 @@ router.delete('/user/notifications/:id', verifyToken, async (req, res) => {
 // ==========================================
 // ?? RUTA PARA BUSCAR JUGADOR POR ID (Para transferencias)
 // ==========================================
-router.get('/user/find/:uniqueId', verifyToken, async (req, res) => {
+router.get('/user/find/:uniqueId', verifyToken, validateUniqueIdParam, async (req, res) => {
     try {
         const cleanId = String(req.params.uniqueId || '').replace('@', '').trim();
         if (!cleanId) return res.status(400).json({ error: 'Debes ingresar un ID valido.' });

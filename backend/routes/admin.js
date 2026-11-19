@@ -3,13 +3,24 @@ const router = express.Router();
 const nodemailer = require('nodemailer');
 
 const pool = require('../db');
-const { verifyToken, requireAdmin } = require('../middlewares/auth');
 const { crearNotificacion } = require('../utils/notifications');
 const {
     enviarCorreoDepositoAprobado,
     enviarCorreoRetiroAprobado,
     enviarCorreoRetiroRechazado
 } = require('../utils/email');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const {
+  validateRequestId, validateAdminSettingsToggle, validateFundAdmin,
+  validateServerConfig, validateSmtpConfig, validateSmtpTest,
+  validateAnnouncement, validateIdParam,
+} = require('../middlewares/validators');
+// ===========================================================
+// ADMIN
+// ===========================================================
+const { verifyToken, requireAdmin, requireSuperAdmin } = require('../middlewares/auth');
 
 // ?? FIX: solo aplica auth a rutas que empiecen con /admin,
 // as¨ª no bloquea /futures-games, /tables/casual, etc. de otros routers.
@@ -31,7 +42,7 @@ router.get('/admin/pending', async (req, res) => {
     }
 });
 
-router.post('/admin/deposits/take', async (req, res) => {
+router.post('/admin/deposits/take', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
     if (!request_id) return res.status(400).json({ error: 'ID de solicitud requerido' });
@@ -61,7 +72,7 @@ router.post('/admin/deposits/take', async (req, res) => {
     }
 });
 
-router.post('/admin/withdrawals/take', async (req, res) => {
+router.post('/admin/withdrawals/take', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
     if (!request_id) return res.status(400).json({ error: 'ID de solicitud requerido' });
@@ -132,7 +143,7 @@ router.get('/admin/audit-log', async (req, res) => {
 });
 
 // ?? MODIFICADO: L¨®gica del Bono de Inversi¨®n integrada
-router.post('/admin/deposits/approve', async (req, res) => {
+router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
 
@@ -238,7 +249,7 @@ router.post('/admin/deposits/approve', async (req, res) => {
     }
 });
 
-router.post('/admin/withdrawals/approve', async (req, res) => {
+router.post('/admin/withdrawals/approve', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
 
@@ -293,7 +304,7 @@ router.post('/admin/withdrawals/approve', async (req, res) => {
     }
 });
 
-router.post('/admin/withdrawals/reject', async (req, res) => {
+router.post('/admin/withdrawals/reject', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
 
@@ -364,7 +375,7 @@ router.get('/admin/settings', async (req, res) => {
 });
 
 // ?? MODIFICADO: Ahora tambi¨¦n guarda los n¨²meros del bono
-router.post('/admin/settings/toggle', async (req, res) => {
+router.post('/admin/settings/toggle', requireSuperAdmin, validateAdminSettingsToggle, async (req, res) => {
     const { setting, value } = req.body;
     
     if (!['retiros_activos', 'inversiones_activas', 'bonus_porcentaje', 'bonus_limite_total'].includes(setting)) {
@@ -431,7 +442,7 @@ router.get('/admin/bank', async (req, res) => {
     }
 });
 
-router.post('/admin/bank/fund', async (req, res) => {
+router.post('/admin/bank/fund', requireSuperAdmin, validateFundAdmin, async (req, res) => {
     const { admin_id, amount } = req.body;
     const superAdminId = req.user.id;
 
@@ -484,7 +495,7 @@ router.post('/admin/bank/fund', async (req, res) => {
 // ==========================================
 // NUEVA RUTA: LIQUIDAR FONDO DEL PROYECTO (RAKE)
 // ==========================================
-router.post('/admin/bank/liquidate-rake', async (req, res) => {
+router.post('/admin/bank/liquidate-rake', requireSuperAdmin, async (req, res) => {
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
@@ -512,7 +523,7 @@ router.post('/admin/bank/liquidate-rake', async (req, res) => {
     }
 });
 
-router.get('/admin/server-config', async (req, res) => {
+router.get('/admin/server-config', requireSuperAdmin, async (req, res) => {
     try {
         const [rows] = await pool.query('SELECT * FROM server_config WHERE id = 1');
         if (rows.length === 0) {
@@ -525,7 +536,7 @@ router.get('/admin/server-config', async (req, res) => {
     }
 });
 
-router.put('/admin/server-config', async (req, res) => {
+router.put('/admin/server-config', requireSuperAdmin, validateServerConfig, async (req, res) => {
     const { discord_client_id, discord_client_secret, discord_redirect_uri } = req.body;
     try {
         await pool.query(
@@ -542,7 +553,7 @@ router.put('/admin/server-config', async (req, res) => {
     }
 });
 
-router.get('/admin/smtp-config', async (req, res) => {
+router.get('/admin/smtp-config', requireSuperAdmin, async (req, res) => {
     try {
         const [rows] = await pool.query('SELECT * FROM smtp_config WHERE id = 1');
         if (rows.length === 0) {
@@ -555,7 +566,7 @@ router.get('/admin/smtp-config', async (req, res) => {
     }
 });
 
-router.put('/admin/smtp-config', async (req, res) => {
+router.put('/admin/smtp-config', requireSuperAdmin, validateSmtpConfig, async (req, res) => {
     const { smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_email, smtp_from_name, smtp_secure } = req.body;
     try {
         await pool.query(
@@ -572,7 +583,7 @@ router.put('/admin/smtp-config', async (req, res) => {
     }
 });
 
-router.post('/admin/smtp-test', async (req, res) => {
+router.post('/admin/smtp-test', requireSuperAdmin, validateSmtpTest, async (req, res) => {
     const { test_email } = req.body;
     if (!test_email) return res.status(400).json({ error: 'Debes proporcionar un correo de destino para la prueba' });
 
@@ -610,7 +621,7 @@ router.post('/admin/smtp-test', async (req, res) => {
 // ==========================================
 // ?? NUEVA RUTA: ANUNCIOS GLOBALES
 // ==========================================
-router.post('/admin/announcements', async (req, res) => {
+router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, async (req, res) => {
     const { title, message, sendToWeb, sendToEmail } = req.body;
 
     if (!title || !message) {
@@ -712,7 +723,7 @@ router.get('/admin/users', async (req, res) => {
     }
 });
 
-router.post('/admin/users/:id/toggle-block', async (req, res) => {
+router.post('/admin/users/:id/toggle-block', validateIdParam, async (req, res) => {
     const userId = req.params.id;
     try {
         if (Number(userId) === req.user.id) {
@@ -739,7 +750,7 @@ router.post('/admin/users/:id/toggle-block', async (req, res) => {
     }
 });
 
-router.delete('/admin/users/:id', async (req, res) => {
+router.delete('/admin/users/:id', validateIdParam, async (req, res) => {
     const userId = req.params.id;
     const connection = await pool.getConnection();
     

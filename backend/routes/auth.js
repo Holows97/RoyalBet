@@ -6,9 +6,13 @@ const fetch = require('node-fetch');
 
 const pool = require('../db');
 const { JWT_SECRET, FRONTEND_URL } = require('../config');
-const { verifyToken, activeSessions } = require('../middlewares/auth');
+const { verifyToken, registerSession, invalidateSession } = require('../middlewares/auth');
 const { getClientIp } = require('../utils/ip');
 const { enviarCorreoVerificacion, enviarCorreoRecuperacion } = require('../utils/email');
+// ===========================================================
+// VALIDADOR
+// ===========================================================
+const { validateRegister, validateLogin, validateSetEmail, validateLoginCode } = require('../middlewares/validators');
 
 // ?? NUEVO: Funci車n para generar un ID 迆nico de 6 d赤gitos
 async function generateUniqueId() {
@@ -25,7 +29,7 @@ async function generateUniqueId() {
     return uniqueId;
 }
 
-router.post('/register', async (req, res) => {
+router.post('/register', validateRegister, async (req, res) => {
     const { username, email, phone, password, referred_by } = req.body;
     if (!username || !password) return res.status(400).json({ error: 'Usuario y contrasena obligatorios' });
     try {
@@ -49,7 +53,7 @@ router.post('/register', async (req, res) => {
     }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', validateLogin, async (req, res) => {
     const { identifier, password } = req.body;
     try {
         const [users] = await pool.query(
@@ -129,7 +133,7 @@ router.post('/login', async (req, res) => {
         }
 
         const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-        activeSessions[user.id] = token;
+		await registerSession(user.id, token);
 
         res.json({
             token,
@@ -151,7 +155,7 @@ router.post('/login', async (req, res) => {
     }
 });
 
-router.post('/auth/set-email', async (req, res) => {
+router.post('/auth/set-email', validateSetEmail, async (req, res) => {
     const { email, temp_token } = req.body;
     if (!email || !temp_token) return res.status(400).json({ error: 'Faltan datos' });
 
@@ -175,7 +179,7 @@ router.post('/auth/set-email', async (req, res) => {
         } catch (e) { console.error('Error IP', e); }
 
         const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-        activeSessions[user.id] = token;
+        await registerSession(user.id, token);
 
         res.json({
             token,
@@ -196,7 +200,7 @@ router.post('/auth/set-email', async (req, res) => {
     }
 });
 
-router.post('/verify-login-code', async (req, res) => {
+router.post('/verify-login-code', validateLoginCode, async (req, res) => {
     const { identifier, code } = req.body;
     if (!identifier || !code) return res.status(400).json({ error: 'Faltan datos' });
 
@@ -236,7 +240,7 @@ router.post('/verify-login-code', async (req, res) => {
         }
 
         const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-        activeSessions[user.id] = token;
+        await registerSession(user.id, token);
 
         res.json({
             token,
@@ -260,6 +264,16 @@ router.post('/verify-login-code', async (req, res) => {
 
 router.get('/verify-session', verifyToken, (req, res) => {
     res.json({ valid: true });
+});
+
+router.post('/logout', verifyToken, async (req, res) => {
+    try {
+        await invalidateSession(req.user.id);
+        res.json({ message: 'Sesion cerrada correctamente' });
+    } catch (error) {
+        console.error('Error al cerrar sesion:', error);
+        res.status(500).json({ error: 'Error al cerrar sesion' });
+    }
 });
 
 // ?? NUEVO (Paso 4.4): Solicitar c車digo de recuperaci車n
@@ -341,7 +355,7 @@ router.post('/auth/reset-password', async (req, res) => {
         await pool.query('UPDATE password_reset_codes SET used = 1 WHERE user_id = ?', [user.id]);
 
         // Cerrar sesiones activas (obliga a loguearse de nuevo en cualquier dispositivo)
-        delete activeSessions[user.id];
+        await invalidateSession(user.id);
 
         res.json({ message: 'Contrase?a actualizada correctamente. Ya puedes iniciar sesi車n.' });
     } catch (error) {
@@ -445,7 +459,7 @@ router.get('/auth/discord/callback', async (req, res) => {
         }
 
         const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-        activeSessions[user.id] = token;
+        await registerSession(user.id, token);
 
         res.redirect(`${FRONTEND_URL}/?discord_token=${token}`);
     } catch (error) {
