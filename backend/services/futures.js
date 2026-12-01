@@ -1,4 +1,5 @@
 const pool = require('../db');
+const mtt = require('./mtt-tournaments');
 
 let futuresGames = [];
 const ENTRY_FEES = [10, 15, 30, 40];
@@ -81,10 +82,20 @@ async function checkTournamentsStatus() {
                 } else {
                     game.status = 'PLAYING';
                     console.log(`[Futures] ${game.id} en juego con ${game.players.length} jugadores.`);
+                    // 🔥 MTT: lanzar las mesas reales del torneo AHORA
+                    const res = await mtt.startTournament(game);
+                    if (!res.ok) {
+                        console.error(`[Futures] No se pudo iniciar el MTT de ${game.id}: ${res.error}`);
+                        const refunded = await refundGame(game, 'fallo al iniciar mesas MTT');
+                        if (refunded) game.status = 'CANCELLED';
+                    }
                 }
             }
 
             if (game.status === 'PLAYING' && now > tournamentEnd) {
+                // 🔥 MTT: si el torneo sigue vivo en mesas MTT, NO reembolsar.
+                // El payout automático se encarga al terminar.
+                if (mtt.getMTTByGame(game.id)) continue;
                 const ok = await refundGame(game, 'cierre sin motor MTT');
                 if (ok) game.status = 'FINISHED';
             }

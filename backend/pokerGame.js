@@ -4,6 +4,31 @@ const { determineWinners } = require('./pokerEngine');
 // 🔥 FIX: URL configurable del backend (para el VPS)
 const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3000';
 
+// 🔥 FONDOS: porcentaje de rake configurable desde wallet_settings (caché 60s)
+// y token interno para los endpoints de dinero.
+const { getFundConfig, CONFIG_DEFAULTS } = require('./services/funds');
+const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN || 'royalbet-internal-default';
+let CACHED_RAKE_PERCENT = CONFIG_DEFAULTS.rake_percent / 100;
+function refreshRakePercent() {
+    getFundConfig().then(cfg => {
+        CACHED_RAKE_PERCENT = (cfg.rake_percent || 5) / 100;
+    }).catch(() => { /* sin BD: se mantiene el valor en caché */ });
+}
+refreshRakePercent();
+setInterval(refreshRakePercent, 60 * 1000).unref?.();
+
+// 🔥 SEGURIDAD: helper para llamadas internas motor→API con token interno
+function internalPost(path, payload) {
+    return fetch(`${BACKEND_URL}${path}`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-Internal-Token': INTERNAL_API_TOKEN,
+        },
+        body: JSON.stringify(payload),
+    }).catch(err => console.error(`[Poker] Error en llamada interna ${path}:`, err));
+}
+
 const SUITS = ['♠', '♥', '♦', '♣'];
 const VALUES = ['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
 
@@ -22,10 +47,17 @@ class PokerTable {
   // en lugar de broadcast global (io.emit). Sin este fix, con 2+ mesas todos los clientes
   // reciben el state de todas las mesas.
   // 🔥 FIX #12: aceptar isPractice para no cobrar rake ni hacer cash-out en la práctica.
-  constructor(io, { smallBlind = 5, bigBlind = 10, maxPlayers = 6, tableId = null, isPractice = false } = {}) {
+  // 🔥 MTT: aceptar isTournament + startingStack + onTournamentEnd para torneos reales.
+  constructor(io, { smallBlind = 5, bigBlind = 10, maxPlayers = 6, tableId = null, isPractice = false, isTournament = false, tournamentId = null, startingStack = 3000, blindUpPercent = 1.25, onTournamentEnd = null, autoStart = true } = {}) {
     this.io = io;
     this.tableId = tableId;
     this.isPractice = isPractice; // 🔥 NUEVO: Bandera de práctica
+    this.isTournament = isTournament; // 🔥 MTT: bandera de torneo
+    this.tournamentId = tournamentId;
+    this.startingStack = startingStack;
+    this.blindUpPercent = blindUpPercent;
+    this.onTournamentEnd = onTournamentEnd; // callback async para pagar premios
+    this.autoStart = autoStart; // 🔥 MTT: false = no arrancar mano al sentarse (esperar al seeding completo)
     this.baseSmallBlind = smallBlind;
     this.baseBigBlind = bigBlind;
 
@@ -147,7 +179,8 @@ class PokerTable {
 
     this.broadcast();
 
-    if (this.phase === 'waiting' && this.seats.filter(p => p !== null && p.chips > 0).length >= 2) {
+    // 🔥 AUTO-START solo si la mesa no está en modo seeding (MTT)
+    if (this.autoStart && this.phase === 'waiting' && this.seats.filter(p => p !== null && p.chips > 0).length >= 2) {
       this.startHand();
     }
 
@@ -228,20 +261,13 @@ class PokerTable {
     }
 
     // 🔥 FIX #12: No hacer cash-out si es mesa de práctica (las fichas son falsas)
-    // 🔥 FIX AUTH: usar el authToken que viene del socket para autenticar el cash-out.
-    if (player.chips > 0 && !this.isPractice) {
-      if (authToken) {
-        fetch(`${BACKEND_URL}/api/poker/cash-out`, {
-          method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authToken}`
-          },
-          body: JSON.stringify({ amount: player.chips })
-        }).catch(err => console.error("Error en cash-out:", err));
-      } else {
-        console.warn(`[Poker] No se pudo hacer cash-out para ${player.username}: falta authToken.`);
-      }
+    // 🔥 MTT: tampoco en torneo (el premio lo paga el payout automático al final)
+    // 🔥 FIX SEGURIDAD: el cash-out del motor ahora usa el endpoint INTERNO con
+    // X-Internal-Token. El endpoint público /poker/cash-out ya NO acredita dinero
+    // libremente (solo reembolsos de buy-in fallidos), así que un usuario no puede
+    // imprimir fichas llamándolo directamente.
+    if (player.chips > 0 && !this.isPractice && !this.isTournament) {
+      internalPost('/api/poker/internal/cash-out', { userId: player.userId, amount: player.chips });
     }
 
     this.seats[index] = null;
@@ -277,6 +303,12 @@ class PokerTable {
 
   startHand() {
     if (this.nextHandTimeout) clearTimeout(this.nextHandTimeout);
+
+    // 🔥 GUARD: no permitir iniciar una mano sobre otra EN CURSO
+    // (evita corrupción de estado si alguien fuerza startHand durante preflop/flop/etc.)
+    if (!['waiting', 'showdown'].includes(this.phase)) {
+      return { ok: false, error: 'Ya hay una mano en curso' };
+    }
 
     const seatedPlayers = this.seats.filter(p => p !== null && p.chips > 0);
     if (seatedPlayers.length < 2) return { ok: false, error: 'Se necesitan 2+ jugadores con fichas' };
@@ -560,7 +592,10 @@ class PokerTable {
       const { winners, all } = determineWinners(evalPlayers);
 
       // 🔥 FIX #12: Si es práctica, no se cobra rake
-      const potRake = this.isPractice ? 0 : Math.floor(pot.amount * 0.05);
+      // 🔥 MTT: los torneos tampoco pagan rake por bote (su comisión es la
+      //         comisión de la entrada, ya repartida al registrar).
+      // 🔥 FONDOS: porcentaje leído de wallet_settings (caché), antes 0.05 fijo.
+      const potRake = (this.isPractice || this.isTournament) ? 0 : Math.floor(pot.amount * CACHED_RAKE_PERCENT);
       totalRake += potRake;
       const netPot = pot.amount - potRake;
 
@@ -607,15 +642,17 @@ class PokerTable {
     // 🔥 FIX #9: para el rake, usar el PRIMER GANADOR (antes usaba active[0],
     // que podía no ser ganador → su referrer cobraba el 25% por error).
     // 🔥 FIX #12: Solo enviar rake al backend si NO es mesa de práctica
-    if (active.length > 0 && totalRake > 0 && !this.isPractice) {
+    if (active.length > 0 && totalRake > 0 && !this.isPractice && !this.isTournament) {
       const rakeSourceSocketId = winnerResults.length > 0 ? winnerResults[0].socketId : active[0].socketId;
       const winnerData = this.seats.find(p => p !== null && p.socketId === rakeSourceSocketId);
       if (winnerData) {
-        fetch(`${BACKEND_URL}/api/poker/process-rake`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rakeAmount: totalRake, playerId: winnerData.userId })
-        }).catch(err => console.error("Error enviando rake:", err));
+        // 🔥 SEGURIDAD: endpoint interno con X-Internal-Token (antes público y sin auth)
+        internalPost('/api/poker/internal/process-rake', {
+          rakeAmount: totalRake,
+          playerId: winnerData.userId,
+          tableId: this.tableId,
+          handNumber: this.handNumber,
+        });
       }
     }
 
@@ -638,7 +675,9 @@ class PokerTable {
     if (this.turnTimeout) clearTimeout(this.turnTimeout);
 
     // 🔥 FIX #12: Si es práctica, no se cobra rake
-    const rake = this.isPractice ? 0 : Math.floor(this.pot * 0.05);
+    // 🔥 MTT: torneos sin rake por bote (la comisión va en la entrada)
+    // 🔥 FONDOS: porcentaje configurable desde wallet_settings
+    const rake = (this.isPractice || this.isTournament) ? 0 : Math.floor(this.pot * CACHED_RAKE_PERCENT);
     const potAfterRake = this.pot - rake;
 
     let share = Math.floor(potAfterRake / winnerIds.length);
@@ -654,15 +693,17 @@ class PokerTable {
       if (firstWinner) firstWinner.chips += remainder;
     }
 
-    // 🔥 FIX #12: Solo enviar rake al backend si NO es mesa de práctica
-    if (winnerIds.length > 0 && !this.isPractice) {
+    // 🔥 FIX #12: Solo enviar rake al backend si NO es mesa de práctica ni torneo
+    if (winnerIds.length > 0 && !this.isPractice && !this.isTournament) {
       const winnerData = this.seats.find(p => p !== null && p.socketId === winnerIds[0]);
       if (winnerData && rake > 0) {
-        fetch(`${BACKEND_URL}/api/poker/process-rake`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rakeAmount: rake, playerId: winnerData.userId })
-        }).catch(err => console.error("Error enviando rake:", err));
+        // 🔥 SEGURIDAD: endpoint interno con X-Internal-Token
+        internalPost('/api/poker/internal/process-rake', {
+          rakeAmount: rake,
+          playerId: winnerData.userId,
+          tableId: this.tableId,
+          handNumber: this.handNumber,
+        });
       }
     }
 
@@ -699,20 +740,30 @@ class PokerTable {
     });
   }
 
-  // 🔥 NUEVO: Detectar si el torneo de práctica terminó (solo 1 jugador con fichas)
-  // y emitir el podio con los 3 primeros lugares.
+  // 🔥 NUEVO: Detectar si el torneo terminó (solo 1 jugador con fichas)
+  // y emitir el podio con los primeros lugares.
+  // 🔥 MTT: aplica tanto a práctica como a torneos reales (isTournament).
   checkTournamentEnd() {
-    if (!this.isPractice) return;
+    if (!this.isPractice && !this.isTournament) return;
     const playersWithChips = this.seats.filter(p => p !== null && p.chips > 0);
-    if (playersWithChips.length === 1 && this.eliminationOrder.length >= 2) {
+    if (playersWithChips.length === 1 && this.eliminationOrder.length >= 1) {
       const winner = playersWithChips[0];
       const podium = [
-        { username: winner.username, chips: winner.chips, position: 1 },
-        { username: this.eliminationOrder[this.eliminationOrder.length - 1].username, chips: 0, position: 2 },
-        { username: this.eliminationOrder[this.eliminationOrder.length - 2].username, chips: 0, position: 3 }
+        { userId: winner.userId, username: winner.username, chips: winner.chips, position: 1 }
       ];
-      console.log(`[Poker] Torneo de práctica terminado. Ganador: ${winner.username}`);
+      // Los eliminados se registraron en orden: el ÚLTIMO eliminado queda en 2º lugar
+      const ordered = [...this.eliminationOrder].reverse();
+      ordered.forEach((e) => {
+        podium.push({ userId: e.userId, username: e.username, chips: 0, position: podium.length + 1 });
+      });
+      console.log(`[Poker] Torneo terminado en ${this.tableId}. Ganador: ${winner.username}`);
       this.emitToTable('tournamentEnd', podium);
+      if (this.isTournament && typeof this.onTournamentEnd === 'function') {
+        const cb = this.onTournamentEnd;
+        this.onTournamentEnd = null; // evita doble pago
+        Promise.resolve().then(() => cb(podium)).catch(err =>
+          console.error(`[MTT] Error en payout de ${this.tableId}:`, err));
+      }
       this.eliminationOrder = [];
     }
   }
@@ -726,11 +777,19 @@ class PokerTable {
     // 🔥 NUEVO: trackear eliminados ANTES de resetear el estado
     this.trackEliminations();
 
+    // 🔥 MTT: en torneo, el eliminado (0 fichas) LIBERA su silla.
+    // En cash/práctica se queda como espectador (comportamiento original).
+    if (this.isTournament) {
+      this.seats.forEach((p, i) => {
+        if (p && p.chips === 0) this.seats[i] = null;
+      });
+    }
+
     if (this.pendingBlindIncrease) {
       this.blindLevel++;
-      // 🔥 CAMBIO 2: Subida del 25% (multiplicar por 1.25)
-      this.smallBlind = Number((this.smallBlind * 1.25).toFixed(2));
-      this.bigBlind = Number((this.bigBlind * 1.25).toFixed(2));
+      // 🔥 CAMBIO 2: Subida configurable (MTT usa blindUpPercent, por defecto 1.25)
+      this.smallBlind = Number((this.smallBlind * this.blindUpPercent).toFixed(2));
+      this.bigBlind = Number((this.bigBlind * this.blindUpPercent).toFixed(2));
       this.pendingBlindIncrease = false;
 
       console.log(`[Poker] Ciegas subidas a Nivel ${this.blindLevel}: ${this.smallBlind}/${this.bigBlind}`);
@@ -797,6 +856,8 @@ class PokerTable {
 
     return {
       tableId: this.tableId,
+      isTournament: this.isTournament,
+      tournamentId: this.tournamentId,
       seats: cleanSeats, pot: this.pot, communityCards: this.communityCards,
       phase: this.phase, currentTurn: this.currentTurn,
       currentBet: this.currentBet, minRaise: this.minRaise,

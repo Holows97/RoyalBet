@@ -942,16 +942,28 @@ body {
 /* 🔥 REGLAS PARA VISTA MÓVIL (Menos de 768px de ancho) */
 @media (max-width: 768px) {
   .top-nav {
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px;
+    flex-direction: row;
+    gap: 8px;
+    padding: 8px 12px;
+    padding-top: calc(8px + env(safe-area-inset-top));
   }
   .nav-center {
     display: none; /* Ocultamos el menú central en móvil para no saturar */
   }
   .nav-right {
-    width: 100%;
-    justify-content: space-between;
+    width: auto;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .nav-left span {
+    font-size: 1.05rem;
+  }
+  .balance-pill {
+    padding: 0.3rem 0.6rem;
+    font-size: 0.8rem;
+  }
+  .user-profile span {
+    display: none;
   }
   .lobby-categories {
     grid-template-columns: repeat(3, 1fr); /* 3 columnas en vez de 6 */
@@ -969,4 +981,413 @@ body {
     height: 300px;
     transform: scale(0.9);
   }
+  /* Contenido con margen inferior para no chocar con la barra inferior */
+  .main-area {
+    padding-bottom: 76px;
+  }
+  .content-scroll {
+    padding: 1rem;
+    gap: 1.5rem;
+  }
+}
+
+/* ============================================================
+   🔥 MÓVIL PRIMERO: BARRA DE NAVEGACIÓN INFERIOR (estilo app)
+   ============================================================ */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .mobile-bottom-nav {
+    display: flex;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #12161f;
+    border-top: 1px solid #2d3748;
+    z-index: 500;
+    padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+    justify-content: space-around;
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.6);
+  }
+  .mbn-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    color: #718096;
+    cursor: pointer;
+    padding: 6px 10px;
+    border-radius: 10px;
+    transition: 0.2s;
+    min-width: 56px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mbn-item svg {
+    width: 22px;
+    height: 22px;
+    fill: currentColor;
+  }
+  .mbn-item span {
+    font-size: 0.62rem;
+    font-weight: 600;
+  }
+  .mbn-item.active {
+    color: #00e676;
+  }
+  .mbn-item:active {
+    transform: scale(0.94);
+  }
+}
+
+/* ============================================================
+   🏆 TORNEOS MTT — ESTILO MTT.poker (mobile-first)
+   ============================================================ */
+.mtt-topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #12161f;
+  padding: 12px 16px;
+  padding-top: calc(12px + env(safe-area-inset-top));
+  border-bottom: 1px solid #2d3748;
+  position: sticky;
+  top: 0;
+  z-index: 150;
+}
+.mtt-back-btn {
+  background: #1a202c;
+  border: 1px solid #2d3748;
+  color: #fff;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 1.1rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mtt-topbar-title {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.mtt-topbar-main {
+  color: #f8fafc;
+  font-weight: 800;
+  font-size: 1.15rem;
+}
+.mtt-topbar-sub {
+  color: #718096;
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+.mtt-topbar-coin {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid #2d3748;
+}
+.mtt-container {
+  padding: 14px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.mtt-filters {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 14px;
+  scrollbar-width: none;
+}
+.mtt-filters::-webkit-scrollbar { display: none; }
+.mtt-filter-chip {
+  background: #1a202c;
+  border: 1px solid #2d3748;
+  color: #a0aec0;
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-weight: 600;
+  font-size: 0.82rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.2s;
+  -webkit-tap-highlight-color: transparent;
+}
+.mtt-filter-chip.active {
+  background: #00e676;
+  color: #000;
+  border-color: #00e676;
+}
+.mtt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr); /* 2 columnas estilo MTT móvil */
+  gap: 12px;
+}
+@media (min-width: 900px) {
+  .mtt-grid { grid-template-columns: repeat(3, 1fr); }
+}
+@media (min-width: 1250px) {
+  .mtt-grid { grid-template-columns: repeat(4, 1fr); }
+}
+
+.mtt-card {
+  background: #171b24;
+  border: 1px solid #232836;
+  border-radius: 12px;
+  overflow: hidden;
+  transition: 0.2s;
+}
+.mtt-card:active { transform: scale(0.98); }
+
+.mtt-card-banner {
+  height: 110px;
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px;
+}
+.mtt-status-chip {
+  align-self: flex-start;
+  color: #000;
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+}
+.mtt-card-title-row { margin-top: auto; }
+.mtt-card-name {
+  color: #fff;
+  font-weight: 900;
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  text-shadow: 0 2px 6px rgba(0,0,0,0.9);
+}
+.mtt-register-tag {
+  align-self: flex-start;
+  background: rgba(0, 230, 118, 0.92);
+  color: #000;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 4px;
+  margin-top: 4px;
+}
+.mtt-card-body { padding: 10px 12px 12px; }
+.mtt-card-h3 {
+  color: #f8fafc;
+  font-size: 0.85rem;
+  font-weight: 700;
+  margin: 0 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mtt-card-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.mtt-meta-col { display: flex; flex-direction: column; }
+.mtt-meta-col.right { align-items: flex-end; }
+.mtt-meta-label { color: #718096; font-size: 0.65rem; font-weight: 600; }
+.mtt-meta-value { color: #e2e8f0; font-size: 0.85rem; font-weight: 700; }
+.mtt-meta-value.gold { color: #e2b04a; }
+.mtt-meta-value small { font-size: 0.6rem; color: #718096; }
+
+.mtt-card-actions { display: flex; }
+.mtt-btn-register {
+  flex: 1;
+  background: linear-gradient(180deg, #00e676 0%, #009956 100%);
+  color: #000;
+  border: none;
+  padding: 10px;
+  border-radius: 8px;
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.mtt-btn-register:disabled { opacity: 0.6; }
+.mtt-btn-enter {
+  flex: 1;
+  background: linear-gradient(180deg, #e2b04a 0%, #b48521 100%);
+  color: #000;
+  border: none;
+  padding: 10px;
+  border-radius: 8px;
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.mtt-btn-confirmed {
+  flex: 1;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid #10b981;
+  color: #10b981;
+  text-align: center;
+  padding: 10px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 0.75rem;
+}
+.mtt-btn-locked {
+  flex: 1;
+  background: #1a202c;
+  color: #718096;
+  text-align: center;
+  padding: 10px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.7rem;
+}
+
+.mtt-myseat-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(90deg, rgba(226, 176, 74, 0.15), rgba(226, 176, 74, 0.05));
+  border: 1px solid #e2b04a;
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: #e2b04a;
+  font-size: 0.85rem;
+  margin-bottom: 14px;
+  cursor: pointer;
+}
+.mtt-myseat-btn {
+  background: #e2b04a;
+  color: #000;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-weight: 800;
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mtt-error {
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid #ef4444;
+  color: #fca5a5;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+}
+.mtt-loading, .mtt-empty {
+  color: #718096;
+  text-align: center;
+  padding: 40px 20px;
+  font-size: 0.9rem;
+}
+.mtt-structure-card {
+  margin-top: 20px;
+  background: #12161f;
+  border: 1px solid #232836;
+  border-radius: 12px;
+  padding: 16px;
+}
+.mtt-structure-card h4 { color: #f8fafc; margin-bottom: 10px; }
+.mtt-structure-card ul { padding-left: 18px; }
+.mtt-structure-card li {
+  color: #a0aec0;
+  font-size: 0.8rem;
+  margin-bottom: 6px;
+  line-height: 1.4;
+}
+.mtt-structure-card b { color: #00e676; }
+/* ============================================================
+   🔥 BARRA MULTIMESA (estilo MTT, móvil primero) 🔥
+   Píldoras flotantes para saltar entre las mesas activas desde
+   el lobby, con aviso "¡TU TURNO!" cuando una mesa espera acción.
+   ============================================================ */
+.multitable-bar {
+  position: fixed;
+  bottom: 70px; /* encima de la barra de navegación móvil */
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(18, 22, 31, 0.96);
+  border: 1px solid #232836;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  z-index: 99998;
+  max-width: calc(100vw - 20px);
+  overflow-x: auto;
+  backdrop-filter: blur(6px);
+}
+@media (min-width: 769px) {
+  .multitable-bar { bottom: 16px; }
+}
+.mtb-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #1a202c;
+  border: 1px solid #2d3748;
+  border-radius: 12px;
+  padding: 7px 12px;
+  cursor: pointer;
+  color: #e2e8f0;
+  white-space: nowrap;
+  transition: border-color 0.2s, background 0.2s, transform 0.1s;
+  font-family: inherit;
+}
+.mtb-chip:active { transform: scale(0.97); }
+.mtb-chip:hover { border-color: #00e676; }
+.mtb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #00e676;
+  flex-shrink: 0;
+}
+.mtb-name {
+  font-weight: 700;
+  font-size: 0.85rem;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mtb-sub {
+  font-size: 0.68rem;
+  color: #a0aec0;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.mtb-turn {
+  background: #00e676;
+  color: #04140a;
+  font-size: 0.62rem;
+  font-weight: 900;
+  padding: 3px 7px;
+  border-radius: 999px;
+  animation: mtbPulse 1s ease-in-out infinite;
+}
+.mtb-chip.my-turn {
+  border-color: #00e676;
+  background: #0e2a1b;
+}
+@keyframes mtbPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.75; transform: scale(1.06); }
+}
+.mtb-count {
+  font-size: 0.7rem;
+  color: #718096;
+  padding-right: 4px;
+  white-space: nowrap;
 }

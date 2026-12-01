@@ -12,13 +12,18 @@ import ServerConfig from './ServerConfig';
 import CasualRooms from './CasualRooms'; 
 import FuturesGames from './FuturesGames'; 
 import TournamentLobby from './TournamentLobby';
+import TournamentHub from './TournamentHub';
 import Login from './Login'; 
 import Profile from './Profile';
 import Mailbox from './Mailbox';
 import ActivityCenter from './ActivityCenter';
-import { API_URL } from './config'; 
+import { API_URL } from './config';
+import { setSoundPref, readRoyalSettings } from './soundPrefs';
+import Tienda from './Tienda';
 
-const SHOW_CLUB_MODULE = false;
+// 🔥 CLUBES: módulo activado (sistema completo de clubes: niveles, fichas,
+// moderador, torneos de club con visibilidad en el lobby del casino)
+const SHOW_CLUB_MODULE = true;
 
 // COMPONENTE DE TOAST (Notificaciones flotantes)
 const Toast = ({ message, type, onClose }) => {
@@ -125,7 +130,8 @@ const Icons = {
   Key: () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#e2e8f0" strokeWidth="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>,
   CheckCircle: () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#e2e8f0" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>,
   Discord: () => <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>,
-  Activity: () => <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M22 10V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v4c1.1 0 2 .9 2 2s-.9 2-2 2v4c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2v-4c-1.1 0-2-.9-2-2s.9-2 2-2zm-8 5l-3-3 1.4-1.4 1.6 1.6 4.6-4.6 1.4 1.4-6 6z"/></svg>
+  Activity: () => <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M22 10V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v4c1.1 0 2 .9 2 2s-.9 2-2 2v4c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2v-4c-1.1 0-2-.9-2-2s.9-2 2-2zm-8 5l-3-3 1.4-1.4 1.6 1.6 4.6-4.6 1.4 1.4-6 6z"/></svg>,
+  Market: () => <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm0 10c-2.76 0-5-2.24-5-5h2c0 1.66 1.34 3 3 3s3-1.34 3-3h2c0 2.76-2.24 5-5 5z"/></svg>
 };
 
 const LEVEL_DATA = [];
@@ -156,16 +162,26 @@ function App() {
   const [loading, setLoading] = useState(true);
   
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [inGame, setInGame] = useState(() => {
-    const saved = localStorage.getItem('royalbet_in_game');
-    return saved ? JSON.parse(saved) : false;
+  // 🔥 MULTIMESA: hasta 2 mesas activas a la vez. Cada mesa permanece
+  // MONTADA (socket vivo) aunque el jugador navegue por el lobby, así la
+  // partida continúa y se puede retomar exactamente donde se quedó.
+  const [activeTables, setActiveTables] = useState(() => {
+    try {
+      const saved = localStorage.getItem('royalbet_active_tables');
+      if (saved) return JSON.parse(saved);
+      // Migración del formato antiguo (una sola mesa)
+      const old = localStorage.getItem('royalbet_table_config');
+      const oldInGame = localStorage.getItem('royalbet_in_game');
+      if (old && oldInGame === 'true') return [JSON.parse(old)];
+      return [];
+    } catch { return []; }
   });
-  const [tableConfig, setTableConfig] = useState(() => {
-    const saved = localStorage.getItem('royalbet_table_config');
-    return saved ? JSON.parse(saved) : null;
+  // null = todas las mesas minimizadas (se ve el lobby)
+  const [focusedTableId, setFocusedTableId] = useState(() => {
+    return localStorage.getItem('royalbet_focused_table') || null;
   });
-
-  const [isMinimized, setIsMinimized] = useState(false);
+  // 🔊 Barras multimesa: qué mesas están esperando MI acción
+  const [turnTables, setTurnTables] = useState({});
   
   const [selectedTable, setSelectedTable] = useState(null);
   const [activeTournament, setActiveTournament] = useState(null);
@@ -214,10 +230,18 @@ function App() {
     };
   });
 
-  const handleSettingChange = (key, value) => setSettings(prev => ({ ...prev, [key]: value }));
-  const handleSaveSettings = () => { 
-    localStorage.setItem('royalbet_settings', JSON.stringify(settings)); 
-    showToast('Ajustes guardados correctamente', 'success'); 
+  const handleSettingChange = (key, value) => {
+    setSettings(prev => ({ ...prev, [key]: value }));
+    // 🔊 SONIDO FUNCIONAL: las claves de sonido se aplican AL INSTANTE
+    // (se persisten y se notifican a todas las mesas abiertas, sin pulsar Ahorrar)
+    if (key === 'efectosSonoros' || key === 'alertasMultimesa') setSoundPref(key, value);
+  };
+  const handleSaveSettings = () => {
+    // 🔥 FIX: fusionar con lo que las mesas hayan cambiado (efectos/volumen)
+    // para NO pisar las preferencias vivas con valores desactualizados
+    const live = readRoyalSettings();
+    localStorage.setItem('royalbet_settings', JSON.stringify({ ...settings, ...live }));
+    showToast('Ajustes guardados correctamente', 'success');
   };
 
   const fetchBalance = async (token) => {
@@ -242,11 +266,10 @@ function App() {
     }
     localStorage.setItem('token', token);
     localStorage.setItem('user', JSON.stringify(userData));
-    localStorage.removeItem('royalbet_in_game');
-    localStorage.removeItem('royalbet_table_config');
-    setInGame(false);
-    setIsMinimized(false);
-    setTableConfig(null);
+    // 🔥 MULTIMESA: limpiar mesas locales (el servidor las restaurará con /poker/my-tables)
+    setActiveTables([]);
+    setFocusedTableId(null);
+    setTurnTables({});
     setUser(userData);
     setHasPin(userData.has_pin || false);
     setPinEnabled(userData.pin_enabled || false);
@@ -268,11 +291,9 @@ function App() {
               setSessionExpired(true);
               localStorage.removeItem('token');
               localStorage.removeItem('user');
-              localStorage.removeItem('royalbet_in_game');
-              localStorage.removeItem('royalbet_table_config');
-              setInGame(false);
-              setIsMinimized(false);
-              setTableConfig(null);
+              setActiveTables([]);
+              setFocusedTableId(null);
+              setTurnTables({});
               setUser(null);
               setCurrentPage('lobby');
             }
@@ -339,6 +360,24 @@ function App() {
   }, [user?.id]);
 
   useEffect(() => { localStorage.setItem('royalbet_currentPage', currentPage); }, [currentPage]);
+
+  // 🔥 MULTIMESA: persistencia de las mesas activas y de la mesa enfocada
+  useEffect(() => { try { localStorage.setItem('royalbet_active_tables', JSON.stringify(activeTables)); } catch (e) {} }, [activeTables]);
+  useEffect(() => {
+    try {
+      if (focusedTableId) localStorage.setItem('royalbet_focused_table', focusedTableId);
+      else localStorage.removeItem('royalbet_focused_table');
+      // compatibilidad con el formato antiguo
+      const focused = activeTables.find(t => (t.tableData?.id || t.id) === focusedTableId);
+      if (focused) {
+        localStorage.setItem('royalbet_in_game', 'true');
+        localStorage.setItem('royalbet_table_config', JSON.stringify(focused));
+      } else {
+        localStorage.removeItem('royalbet_in_game');
+        localStorage.removeItem('royalbet_table_config');
+      }
+    } catch (e) {}
+  }, [focusedTableId, activeTables]);
   useEffect(() => { if (!SHOW_CLUB_MODULE && currentPage === 'club') setCurrentPage('lobby'); }, [currentPage]);
 
   useEffect(() => {
@@ -477,30 +516,97 @@ function App() {
     setIsMenuOpen(false); 
     setIsSidebarOpen(false); 
     setCurrentPage('lobby'); 
-    setInGame(false); 
-    setIsMinimized(false);
-    setTableConfig(null); 
+    setActiveTables([]); 
+    setFocusedTableId(null);
+    setTurnTables({});
     setSelectedTable(null); 
     setActiveTournament(null);
     setLoading(false);
     setSessionExpired(false);
   };
 
+  // ============================================================
+  // 🔥 MULTIMESA (máximo 2 mesas) + RETOMAR AUTOMÁTICAMENTE
+  // ============================================================
+  const inGame = activeTables.length > 0;
+
+  // Abrir/focalizar una mesa (si ya está abierta, solo se retoma)
   const joinTable = (config) => {
-    setTableConfig(config);
-    setInGame(true);
-    setIsMinimized(false); 
-    localStorage.setItem('royalbet_in_game', 'true');
-    localStorage.setItem('royalbet_table_config', JSON.stringify(config));
+    const id = config?.tableData?.id || config?.id;
+    if (!id) return;
+    const exists = activeTables.some(c => (c.tableData?.id || c.id) === id);
+    if (exists) { setFocusedTableId(id); return; } // retomar donde se quedó
+    if (activeTables.length >= 2) {
+      showToast('Máximo 2 mesas a la vez. Sal de una mesa para abrir otra.', 'error');
+      return;
+    }
+    setFocusedTableId(id);
+    setActiveTables(prev => [...prev, config]);
   };
 
-  const handleExitGame = () => {
-    setInGame(false);
-    setIsMinimized(false);
-    setTableConfig(null);
-    localStorage.removeItem('royalbet_in_game');
-    localStorage.removeItem('royalbet_table_config');
+  // Volver al lobby dejando las mesas vivas en segundo plano
+  const minimizeTables = () => setFocusedTableId(null);
+
+  // Focalizar una mesa concreta desde la barra multimesa
+  const focusTable = (id) => setFocusedTableId(id);
+
+  // Cerrar UNA mesa concreta (después de leaveSuccess del servidor)
+  const removeTable = (id) => {
+    const next = activeTables.filter(c => (c.tableData?.id || c.id) !== id);
+    setActiveTables(next);
+    setFocusedTableId(cur => (cur === id ? (next[0]?.tableData?.id || next[0]?.id || null) : cur));
   };
+
+  const handleExitGame = (tableId) => {
+    if (tableId) removeTable(tableId);
+    else { setActiveTables([]); setFocusedTableId(null); }
+  };
+
+  // 🔊 Estado de turno por mesa (para los badges "¡TU TURNO!")
+  const handleTurnStatus = (tableId, isMyTurn) => {
+    setTurnTables(prev => (!!prev[tableId] === isMyTurn ? prev : { ...prev, [tableId]: isMyTurn }));
+  };
+
+  // 🔥 RETOMAR AUTOMÁTICAMENTE: al abrir la app preguntamos al servidor
+  // qué mesas siguen vivas (práctica + torneos) y las restauramos solas.
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+      try {
+        const res = await fetch(`${API_URL}/api/poker/my-tables`, { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok || cancelled) return;
+        const tables = await res.json();
+        if (!Array.isArray(tables) || tables.length === 0 || cancelled) return;
+        setActiveTables(prev => {
+          const existing = new Set(prev.map(c => c.tableData?.id || c.id));
+          const restored = [...prev];
+          for (const t of tables) {
+            const id = t.tableId || t.gameId;
+            if (!id || existing.has(id) || restored.length >= 2) continue;
+            restored.push({
+              isActive: true,
+              tableData: {
+                id,
+                name: t.title || 'Mesa',
+                isTournament: t.kind === 'tournament',
+                isPractice: t.kind === 'practice',
+                gameId: t.gameId || null,
+                blinds: t.smallBlind != null ? `${t.smallBlind}/${t.bigBlind}` : 'MTT',
+                maxPlayers: 9,
+                startingStack: 3000,
+              },
+            });
+          }
+          return restored;
+        });
+        showToast('Partida restaurada: tienes mesas activas. Retoma donde te quedaste.', 'success');
+      } catch (e) { console.error('Error restaurando mesas:', e); }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.id]);
 
   if (loading) {
     return (
@@ -527,16 +633,48 @@ function App() {
     <SessionExpiredModal isOpen={sessionExpired} onAccept={() => setSessionExpired(false)} />
   );
 
+  // 🔥 MULTIMESA: TODAS las mesas activas permanecen montadas (sockets vivos);
+  // solo la enfocada es visible. El resto sigue jugando en segundo plano.
   const renderPokerTable = () => {
-    if (!inGame || !user) return null;
+    if (activeTables.length === 0 || !user) return null;
+    return activeTables.map((config) => {
+      const id = config.tableData?.id || config.id;
+      const focused = focusedTableId === id;
+      return (
+        <div key={id} style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', zIndex: 99999, display: focused ? 'block' : 'none' }}>
+          <PokerTable
+            user={user}
+            tableConfig={config}
+            onExit={handleExitGame}
+            onMinimize={minimizeTables}
+            isFocused={focused}
+            onTurnStatus={(turn) => handleTurnStatus(id, turn)}
+          />
+        </div>
+      );
+    });
+  };
+
+  // 🔥 BARRA MULTIMESA (estilo MTT): píldoras flotantes para saltar entre
+  // las mesas activas desde el lobby, con aviso cuando es mi turno.
+  const renderTablesBar = () => {
+    if (activeTables.length === 0 || focusedTableId !== null) return null;
     return (
-      <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', zIndex: 99999, display: isMinimized ? 'none' : 'block' }}>
-        <PokerTable 
-          user={user} 
-          tableConfig={tableConfig} 
-          onExit={handleExitGame} 
-          onMinimize={() => setIsMinimized(true)} 
-        />
+      <div className="multitable-bar">
+        {activeTables.map((config) => {
+          const id = config.tableData?.id || config.id;
+          const t = config.tableData || config;
+          const myTurn = !!turnTables[id];
+          return (
+            <button key={id} className={`mtb-chip ${myTurn ? 'my-turn' : ''}`} onClick={() => focusTable(id)}>
+              <span className="mtb-dot" />
+              <span className="mtb-name">{t.name || 'Mesa'}</span>
+              <span className="mtb-sub">{t.isTournament ? 'Torneo' : (t.isPractice ? 'Práctica' : (t.blinds || 'Cash'))}</span>
+              {myTurn && <span className="mtb-turn">¡TU TURNO!</span>}
+            </button>
+          );
+        })}
+        <span className="mtb-count">{activeTables.length}/2 mesas</span>
       </div>
     );
   };
@@ -546,6 +684,7 @@ function App() {
       <>
         {renderSessionModal()}
         {renderPokerTable()}
+        {renderTablesBar()}
         <TournamentDetails tournament={selectedTable} onBack={() => setSelectedTable(null)} onJoin={() => { setSelectedTable(null); joinTable({ isActive: true, tableData: { name: "Torneo", blinds: "10/20", maxPlayers: 9 } }); }} />
       </>
     );
@@ -556,6 +695,7 @@ function App() {
       <>
         {renderSessionModal()}
         {renderPokerTable()}
+        {renderTablesBar()}
         <TournamentLobby tournament={activeTournament} onBack={() => setActiveTournament(null)} />
       </>
     );
@@ -590,6 +730,7 @@ function App() {
 
       {renderSessionModal()}
       {renderPokerTable()}
+      {renderTablesBar()}
       
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
       <ConfirmDialog 
@@ -615,6 +756,7 @@ function App() {
               <div className="sidebar-item" onClick={() => { setCurrentPage('casual'); setIsSidebarOpen(false); }}><Icons.Cards /> Casual Rooms</div>
               <div className="sidebar-item" onClick={() => { setCurrentPage('tournaments'); setIsSidebarOpen(false); }}><Icons.Trophy /> Torneos</div>
               <div className="sidebar-item" onClick={() => { setCurrentPage('mail'); setIsSidebarOpen(false); }}><Icons.News /> Noticias / Mail</div>
+              <div className="sidebar-item" onClick={() => { setCurrentPage('tienda'); setIsSidebarOpen(false); }}><Icons.Market /> Tienda</div>
               {SHOW_CLUB_MODULE && (
                 <div className="sidebar-item" onClick={() => { setCurrentPage('club'); setIsSidebarOpen(false); }}><Icons.Club /> Club</div>
               )}
@@ -635,8 +777,10 @@ function App() {
           <span onClick={() => setCurrentPage('futures')} style={{ cursor: 'pointer' }}>Futures Games</span>
           <span onClick={() => setCurrentPage('slots')} style={{ cursor: 'pointer' }}>Tragamonedas</span>
           <span onClick={() => setCurrentPage('minigames')} style={{ cursor: 'pointer' }}>Minijuego</span>
+          <span onClick={() => setCurrentPage('mail')} style={{ cursor: 'pointer' }}>Noticias</span>
+          <span onClick={() => setCurrentPage('tienda')} style={{ cursor: 'pointer' }}>Tienda</span>
         </div>
-        
+
         <div className="nav-right">
           <div className="balance-pill" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <img src="/ntx.png" alt="NTX" style={{ width: '20px', height: '20px', borderRadius: '50%', objectFit: 'cover' }} onError={(e) => { e.target.style.display = 'none'; }} />
@@ -749,16 +893,24 @@ function App() {
       )}
 
       {currentPage === 'casual' && <CasualRooms onBack={() => setCurrentPage('lobby')} onJoinTable={joinTable} />}
-      {currentPage === 'tournaments' && <PlaceholderPage title="Torneos" icon="Trophy" onBack={() => setCurrentPage('lobby')} />}
+      {currentPage === 'tournaments' && (
+        <TournamentHub
+          user={user}
+          onBack={() => setCurrentPage('lobby')}
+          onEnterTournament={joinTable}
+          showToast={setToast}
+        />
+      )}
       {currentPage === 'futures' && <FuturesGames onBack={() => setCurrentPage('lobby')} onEnterTournament={setActiveTournament} />}
       {currentPage === 'slots' && <PlaceholderPage title="Tragamonedas" icon="Slot" onBack={() => setCurrentPage('lobby')} />}
       {currentPage === 'minigames' && <PlaceholderPage title="Minijuegos" icon="Gamepad" onBack={() => setCurrentPage('lobby')} />}
       {currentPage === 'mail' && <Mailbox user={user} onBack={() => setCurrentPage('lobby')} />}
+      {currentPage === 'tienda' && <Tienda user={user} onBack={() => setCurrentPage('lobby')} fetchBalance={fetchBalance} />}
       {currentPage === 'market' && <PlaceholderPage title="Mercado de Fichas" icon="Market" onBack={() => setCurrentPage('lobby')} />}
       
       {currentPage === 'activity' && <ActivityCenter user={user} onBack={() => setCurrentPage('lobby')} />}
 
-      {SHOW_CLUB_MODULE && currentPage === 'club' && <Club user={user} onBack={() => setCurrentPage('lobby')} />}
+      {SHOW_CLUB_MODULE && currentPage === 'club' && <Club user={user} onBack={() => setCurrentPage('lobby')} onPlayTable={joinTable} />}
 
       {currentPage === 'changelog' && (
         <main className="main-area">
@@ -834,6 +986,28 @@ function App() {
           Icons={Icons}
         />
       )}
+
+      {/* 🔥 BARRA DE NAVEGACIÓN INFERIOR (SOLO MÓVIL) 🔥 */}
+      <nav className="mobile-bottom-nav">
+        <div className={`mbn-item ${currentPage === 'lobby' ? 'active' : ''}`} onClick={() => setCurrentPage('lobby')}>
+          <Icons.Home /><span>Inicio</span>
+        </div>
+        <div className={`mbn-item ${currentPage === 'tournaments' ? 'active' : ''}`} onClick={() => setCurrentPage('tournaments')}>
+          <Icons.Trophy /><span>Torneos</span>
+        </div>
+        <div className={`mbn-item ${currentPage === 'casual' ? 'active' : ''}`} onClick={() => setCurrentPage('casual')}>
+          <Icons.Cards /><span>Mesas</span>
+        </div>
+        <div className={`mbn-item ${currentPage === 'mail' ? 'active' : ''}`} onClick={() => setCurrentPage('mail')}>
+          <Icons.News /><span>Mail</span>
+        </div>
+        <div className={`mbn-item ${currentPage === 'tienda' ? 'active' : ''}`} onClick={() => setCurrentPage('tienda')}>
+          <Icons.Market /><span>Tienda</span>
+        </div>
+        <div className={`mbn-item ${currentPage === 'profile' ? 'active' : ''}`} onClick={() => setCurrentPage('profile')}>
+          <Icons.User /><span>Perfil</span>
+        </div>
+      </nav>
 
     </div>
   );
