@@ -270,7 +270,8 @@ const ServerConfig = ({ onBack }) => {
 
               <div style={{ marginBottom: '15px' }}>
                 <label style={labelStyle}>Discord Client Secret</label>
-                <input type="password" name="discord_client_secret" value={config.discord_client_secret || ''} onChange={handleChange} placeholder="••••••••••••••••••••••••••••" style={inputStyle} />
+                <input type="password" name="discord_client_secret" value={config.discord_client_secret || ''} onChange={handleChange} placeholder={config.secret_configured ? 'Configurado — dejar vacío para mantener' : '••••••••••••••••••••••••••••'} style={inputStyle} />
+                {config.secret_configured && <p style={{ color: '#718096', fontSize: '0.75rem', margin: '4px 0 0 0' }}>El secreto no se muestra por seguridad. Déjalo vacío para conservar el actual.</p>}
               </div>
 
               <div style={{ marginBottom: '25px' }}>
@@ -312,7 +313,8 @@ const ServerConfig = ({ onBack }) => {
                 </div>
                 <div>
                   <label style={labelStyle}>Contraseña SMTP</label>
-                  <input type="password" name="smtp_pass" value={smtpConfig.smtp_pass || ''} onChange={handleSmtpChange} placeholder="••••••••••••" style={inputStyle} />
+                  <input type="password" name="smtp_pass" value={smtpConfig.smtp_pass || ''} onChange={handleSmtpChange} placeholder={smtpConfig.pass_configured ? 'Configurado — dejar vacío para mantener' : '••••••••••••'} style={inputStyle} />
+                  {smtpConfig.pass_configured && <p style={{ color: '#718096', fontSize: '0.75rem', margin: '4px 0 0 0' }}>La contraseña no se muestra por seguridad. Déjala vacía para conservarla.</p>}
                 </div>
               </div>
 

@@ -15,19 +15,25 @@ const { authLimiter } = require('../middlewares/rateLimiter');
 // VALIDADOR
 // ===========================================================
 const { validateRegister, validateLogin, validateSetEmail, validateLoginCode } = require('../middlewares/validators');
+// 🔥 SEGURIDAD (P1-1 / P1-2): códigos criptográficos + límite de intentos
+const { generateCode, recordCodeFailure, clearCodeFailures } = require('../utils/codes');
 
-// ?? NUEVO: Funci¨®n para generar un ID ¨²nico de 6 d¨ªgitos
+// ?? NUEVO: Función para generar un ID único de 6 dígitos
+// 🔥 P1-1: crypto.randomInt en lugar de Math.random
 async function generateUniqueId() {
     let uniqueId;
     let isUnique = false;
-    while (!isUnique) {
-        // Genera un n¨²mero entre 100000 y 999999
-        uniqueId = Math.floor(100000 + Math.random() * 900000).toString();
+    let attempts = 0;
+    while (!isUnique && attempts < 20) {
+        // Genera un número entre 100000 y 999999
+        uniqueId = String(require('crypto').randomInt(100000, 1000000));
         const [rows] = await pool.query('SELECT id FROM users WHERE unique_id = ?', [uniqueId]);
         if (rows.length === 0) {
             isUnique = true;
         }
+        attempts++;
     }
+    if (!isUnique) throw new Error('No se pudo generar un ID único');
     return uniqueId;
 }
 
@@ -58,7 +64,12 @@ router.post('/register', authLimiter, validateRegister, async (req, res) => {
         res.status(201).json({ message: 'Usuario registrado correctamente' });
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: 'El usuario o correo ya existe' });
+        // 🔥 P2-8: distinguir duplicado real de error interno (antes cualquier
+        // fallo del INSERT se reportaba como "ya existe")
+        if (error && error.code === 'ER_DUP_ENTRY') {
+            return res.status(409).json({ error: 'El usuario o correo ya existe' });
+        }
+        res.status(500).json({ error: 'Error interno al registrar el usuario' });
     }
 });
 
@@ -73,9 +84,11 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
 
         const user = users[0];
         const validPassword = await bcrypt.compare(password, user.password_hash);
-        if (!validPassword) return res.status(401).json({ error: 'Contrasena incorrecta' });
+        // 🔥 P2-8: un único mensaje para usuario inexistente y contraseña mala
+        // (antes "Contrasena incorrecta" confirmaba que el usuario existe)
+        if (!validPassword) return res.status(401).json({ error: 'Credenciales invalidas' });
 
-        // ?? NUEVA VALIDACI¨®N: Cuenta bloqueada
+        // ?? NUEVA VALIDACIÓN: Cuenta bloqueada
         if (user.is_blocked === 1) {
             return res.status(403).json({ error: 'Tu cuenta ha sido bloqueada por un administrador. Contacta a soporte.' });
         }
@@ -85,7 +98,7 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
             return res.json({
                 requires_email: true,
                 temp_token: tempToken,
-                message: 'Para mayor seguridad, debes configurar un correo electr¨®nico antes de ingresar al casino. As¨ª podr¨¢s recuperar tu cuenta si cambias de IP.'
+                message: 'Para mayor seguridad, debes configurar un correo electrónico antes de ingresar al casino. Así podrás recuperar tu cuenta si cambias de IP.'
             });
         }
 
@@ -103,7 +116,7 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
         }
 
         if (requiresVerification) {
-            const code = Math.floor(100000 + Math.random() * 900000).toString();
+            const code = generateCode();
             const expiresAt = new Date();
             // ✅ CAMBIO: expiración aumentada de 15 a 30 minutos
             expiresAt.setMinutes(expiresAt.getMinutes() + 30);
@@ -113,15 +126,11 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
                 'INSERT INTO user_verification_codes (user_id, code, ip_address, expires_at) VALUES (?, ?, ?, ?)',
                 [user.id, code, clientIp, expiresAt]
             );
+            clearCodeFailures('login', user.id);
 
-            // ✅ CAMBIO: log de depuración para confirmar generación del código
-            console.log('🔐 LOGIN - Código de verificación generado:', {
-                userId: user.id,
-                email: user.email,
-                code: code,
-                clientIp: clientIp,
-                expiresAt: expiresAt.toISOString()
-            });
+            // 🔥 P1-3: ya NO se registra el código en los logs (quien lea los
+            // logs del VPS obtenía el segundo factor completo)
+            console.log(`[login] Código de verificación generado para user ${user.id} (IP ${clientIp})`);
 
             if (user.email) {
                 const enviado = await enviarCorreoVerificacion(user.email, code);
@@ -133,7 +142,7 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
             return res.json({
                 requires_verification: true,
                 email: user.email,
-                message: 'Hemos enviado un c¨®digo de verificaci¨®n a tu correo debido a un inicio de sesi¨®n desde una ubicaci¨®n desconocida.'
+                message: 'Hemos enviado un código de verificación a tu correo debido a un inicio de sesión desde una ubicación desconocida.'
             });
         }
 
@@ -163,7 +172,7 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
                 phone: user.phone,
                 role: user.role,
                 discord_id: user.discord_id, // ?? AGREGADO
-                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID ¨²nico al Frontend
+                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID único al Frontend
                 has_pin: user.pay_pin ? true : false,
                 pin_enabled: user.pay_pin_enabled
             }
@@ -180,10 +189,10 @@ router.post('/auth/set-email', validateSetEmail, async (req, res) => {
 
     try {
         const decoded = jwt.verify(temp_token, JWT_SECRET);
-        if (decoded.action !== 'set_email') return res.status(401).json({ error: 'Token inv¨¢lido' });
+        if (decoded.action !== 'set_email') return res.status(401).json({ error: 'Token inválido' });
 
         const [existing] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ?', [email, decoded.id]);
-        if (existing.length > 0) return res.status(400).json({ error: 'Este correo ya est¨¢ en uso por otro usuario.' });
+        if (existing.length > 0) return res.status(400).json({ error: 'Este correo ya está en uso por otro usuario.' });
 
         await pool.query('UPDATE users SET email = ? WHERE id = ?', [email, decoded.id]);
 
@@ -209,13 +218,13 @@ router.post('/auth/set-email', validateSetEmail, async (req, res) => {
                 phone: user.phone,
                 role: user.role,
                 discord_id: user.discord_id, // ?? AGREGADO
-                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID ¨²nico al Frontend
+                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID único al Frontend
                 has_pin: user.pay_pin ? true : false,
                 pin_enabled: user.pay_pin_enabled
             }
         });
     } catch (error) {
-        res.status(401).json({ error: 'Sesi¨®n expirada o inv¨¢lida. Vuelve a iniciar sesi¨®n.' });
+        res.status(401).json({ error: 'Sesión expirada o inválida. Vuelve a iniciar sesión.' });
     }
 });
 
@@ -224,48 +233,22 @@ router.post('/verify-login-code', authLimiter, validateLoginCode, async (req, re
     if (!identifier || !code) return res.status(400).json({ error: 'Faltan datos' });
 
     try {
-        // ✅ CAMBIO: logs de depuración - qué llega del frontend
-        console.log('🔍 VERIFY - Datos recibidos:', {
-            identifier: JSON.stringify(identifier),
-            code: JSON.stringify(code),
-            codeType: typeof code
-        });
-
         const [users] = await pool.query(
             'SELECT * FROM users WHERE username = ? OR email = ? OR phone = ?',
             [identifier, identifier, identifier]
         );
         if (users.length === 0) {
-            console.log('❌ VERIFY - Usuario NO encontrado para identifier:', identifier);
-            return res.status(401).json({ error: 'Usuario no encontrado' });
+            return res.status(401).json({ error: 'Código incorrecto o expirado.' });
         }
 
         const user = users[0];
 
-        // ✅ CAMBIO: log del usuario encontrado
-        console.log('✅ VERIFY - Usuario encontrado:', {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            emailRaw: JSON.stringify(user.email)
-        });
-
-        // ?? NUEVA VALIDACI¨®N: Cuenta bloqueada
+        // ?? NUEVA VALIDACIÓN: Cuenta bloqueada
         if (user.is_blocked === 1) {
             return res.status(403).json({ error: 'Tu cuenta ha sido bloqueada por un administrador. Contacta a soporte.' });
         }
 
         const clientIp = getClientIp(req);
-
-        // ✅ CAMBIO: primero consultamos TODOS los códigos del usuario para debug
-        // (sin filtro de expiración, para ver si existe pero está expirado)
-        // ✅ CAMBIO: NOW() → UTC_TIMESTAMP() para alinear con Node (que usa UTC)
-        const [allCodes] = await pool.query(
-            'SELECT id, code, ip_address, expires_at, UTC_TIMESTAMP() AS now_db FROM user_verification_codes WHERE user_id = ?',
-            [user.id]
-        );
-
-        console.log('🔍 VERIFY - Códigos en BD para este usuario:', allCodes);
 
         // ✅ CAMBIO: NOW() → UTC_TIMESTAMP() para alinear con Node (que usa UTC)
         const [codes] = await pool.query(
@@ -273,25 +256,18 @@ router.post('/verify-login-code', authLimiter, validateLoginCode, async (req, re
             [user.id, code]
         );
 
-        // ✅ CAMBIO: log del resultado de la consulta filtrada
-        console.log('🔍 VERIFY - Códigos que coinciden con el recibido:', codes.length);
-
         if (codes.length === 0) {
-            // Diagnóstico adicional: ¿existe el código pero está expirado?
-            // ✅ CAMBIO: NOW() → UTC_TIMESTAMP() para alinear con Node (que usa UTC)
-            const [sameCode] = await pool.query(
-                'SELECT id, expires_at, UTC_TIMESTAMP() AS now_db FROM user_verification_codes WHERE user_id = ? AND code = ?',
-                [user.id, code]
-            );
-            if (sameCode.length > 0) {
-                console.log('⚠️ VERIFY - Código EXISTE pero ESTÁ EXPIRADO. Detalles:', sameCode[0]);
-            } else {
-                console.log('❌ VERIFY - El código recibido NO existe en la BD para este usuario');
+            // 🔥 P1-2: al 3er intento fallido se borra el código de la BD
+            if (recordCodeFailure('login', user.id)) {
+                await pool.query('DELETE FROM user_verification_codes WHERE user_id = ?', [user.id]);
+                clearCodeFailures('login', user.id);
+                return res.status(400).json({ error: 'Código bloqueado tras 3 intentos fallidos. Inicia sesión de nuevo para recibir otro.' });
             }
-            return res.status(400).json({ error: 'C¨®digo incorrecto o expirado.' });
+            return res.status(400).json({ error: 'Código incorrecto o expirado.' });
         }
 
         await pool.query('DELETE FROM user_verification_codes WHERE user_id = ?', [user.id]);
+        clearCodeFailures('login', user.id);
 
         const [existingIp] = await pool.query(
             'SELECT id FROM user_trusted_ips WHERE user_id = ? AND ip_address = ?',
@@ -318,14 +294,14 @@ router.post('/verify-login-code', authLimiter, validateLoginCode, async (req, re
                 phone: user.phone,
                 role: user.role,
                 discord_id: user.discord_id, // ?? AGREGADO
-                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID ¨²nico al Frontend
+                unique_id: user.unique_id,   // ?? NUEVO: Enviamos el ID único al Frontend
                 has_pin: user.pay_pin ? true : false,
                 pin_enabled: user.pay_pin_enabled
             }
         });
     } catch (error) {
-        console.error("Error al verificar c¨®digo:", error);
-        res.status(500).json({ error: 'Error al verificar el c¨®digo' });
+        console.error("Error al verificar código:", error);
+        res.status(500).json({ error: 'Error al verificar el código' });
     }
 });
 
@@ -343,7 +319,7 @@ router.post('/logout', verifyToken, async (req, res) => {
     }
 });
 
-// ?? NUEVO (Paso 4.4): Solicitar c¨®digo de recuperaci¨®n
+// ?? NUEVO (Paso 4.4): Solicitar código de recuperación
 router.post('/auth/forgot-password', authLimiter, async (req, res) => {
     const { identifier } = req.body;
     if (!identifier) return res.status(400).json({ error: 'Debes ingresar tu usuario o correo' });
@@ -355,13 +331,13 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
         );
 
         // Por seguridad, respondemos OK aunque no exista el usuario
-        // (as¨ª nadie puede "adivinar" qu¨¦ correos o usuarios existen)
+        // (así nadie puede "adivinar" qué correos o usuarios existen)
         if (users.length === 0 || !users[0].email) {
-            return res.json({ message: 'Si el usuario existe y tiene correo registrado, recibir¨¢s un c¨®digo en breve.' });
+            return res.json({ message: 'Si el usuario existe y tiene correo registrado, recibirás un código en breve.' });
         }
 
         const user = users[0];
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
+        const code = generateCode();
         const expiresAt = new Date();
         // ✅ CAMBIO: expiración aumentada de 15 a 30 minutos
         expiresAt.setMinutes(expiresAt.getMinutes() + 30);
@@ -371,6 +347,7 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
             'INSERT INTO password_reset_codes (user_id, code, expires_at) VALUES (?, ?, ?)',
             [user.id, code, expiresAt]
         );
+        clearCodeFailures('reset', user.id);
 
         const enviado = await enviarCorreoRecuperacion(user.email, code);
         if (!enviado) {
@@ -380,7 +357,7 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
 
         const maskedEmail = user.email.replace(/(.{2}).+(@.+)/, '$1***$2');
         res.json({
-            message: `Hemos enviado un c¨®digo de recuperaci¨®n a ${maskedEmail}.`,
+            message: `Hemos enviado un código de recuperación a ${maskedEmail}.`,
             email: maskedEmail
         });
     } catch (error) {
@@ -389,14 +366,14 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
     }
 });
 
-// ?? NUEVO (Paso 4.4): Restablecer contrase?a con el c¨®digo
+// ?? NUEVO (Paso 4.4): Restablecer contraseña con el código
 router.post('/auth/reset-password', authLimiter, async (req, res) => {
     const { identifier, code, newPassword } = req.body;
     if (!identifier || !code || !newPassword) {
-        return res.status(400).json({ error: 'Faltan datos (usuario, c¨®digo y nueva contrase?a)' });
+        return res.status(400).json({ error: 'Faltan datos (usuario, código y nueva contraseña)' });
     }
     if (newPassword.length < 6) {
-        return res.status(400).json({ error: 'La contrase?a debe tener al menos 6 caracteres' });
+        return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
     }
 
     try {
@@ -404,7 +381,7 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
             'SELECT id FROM users WHERE username = ? OR email = ?',
             [identifier, identifier]
         );
-        if (users.length === 0) return res.status(400).json({ error: 'C¨®digo incorrecto o expirado' });
+        if (users.length === 0) return res.status(400).json({ error: 'Código incorrecto o expirado' });
 
         const user = users[0];
 
@@ -414,7 +391,13 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
             [user.id, code]
         );
         if (codes.length === 0) {
-            return res.status(400).json({ error: 'C¨®digo incorrecto o expirado' });
+            // 🔥 P1-2: al 3er intento fallido se borra el código de recuperación
+            if (recordCodeFailure('reset', user.id)) {
+                await pool.query('DELETE FROM password_reset_codes WHERE user_id = ?', [user.id]);
+                clearCodeFailures('reset', user.id);
+                return res.status(400).json({ error: 'Código bloqueado tras 3 intentos fallidos. Solicita uno nuevo.' });
+            }
+            return res.status(400).json({ error: 'Código incorrecto o expirado' });
         }
 
         const salt = await bcrypt.genSalt(10);
@@ -422,11 +405,12 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
 
         await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, user.id]);
         await pool.query('UPDATE password_reset_codes SET used = 1 WHERE user_id = ?', [user.id]);
+        clearCodeFailures('reset', user.id);
 
         // Cerrar sesiones activas (obliga a loguearse de nuevo en cualquier dispositivo)
         await invalidateSession(user.id);
 
-        res.json({ message: 'Contrase?a actualizada correctamente. Ya puedes iniciar sesi¨®n.' });
+        res.json({ message: 'Contrase?a actualizada correctamente. Ya puedes iniciar sesión.' });
     } catch (error) {
         console.error("Error al reset-password:", error);
         res.status(500).json({ error: 'Error interno del servidor' });
@@ -443,7 +427,7 @@ router.get('/auth/discord', async (req, res) => {
 
         const { discord_client_id, discord_redirect_uri } = configs[0];
         
-        // ?? Si viene link_token, lo pasamos como state para saber que es vinculaci¨®n
+        // ?? Si viene link_token, lo pasamos como state para saber que es vinculación
         const linkToken = req.query.link_token || '';
         const stateParam = linkToken ? `&state=${linkToken}` : '';
         
@@ -455,7 +439,7 @@ router.get('/auth/discord', async (req, res) => {
     }
 });
 
-// ?? MODIFICADO: Detecta el state para saber si es vinculaci¨®n o login normal
+// ?? MODIFICADO: Detecta el state para saber si es vinculación o login normal
 router.get('/auth/discord/callback', async (req, res) => {
     const { code, state } = req.query;
     if (!code) return res.status(400).send('No se recibio el codigo de Discord');
@@ -488,7 +472,7 @@ router.get('/auth/discord/callback', async (req, res) => {
         });
         const discordUser = await userResponse.json();
 
-        // ?? SI HAY STATE, ES UNA VINCULACI¨®N, NO UN LOGIN
+        // ?? SI HAY STATE, ES UNA VINCULACIÓN, NO UN LOGIN
         if (state && state.length > 10) {
             try {
                 const decoded = jwt.verify(state, JWT_SECRET);
@@ -505,7 +489,7 @@ router.get('/auth/discord/callback', async (req, res) => {
         let user;
         if (users.length > 0) {
             user = users[0];
-            // ?? NUEVA VALIDACI¨®N: Cuenta bloqueada
+            // ?? NUEVA VALIDACIÓN: Cuenta bloqueada
             if (user.is_blocked === 1) {
                 return res.status(403).send('Tu cuenta ha sido bloqueada por un administrador. Contacta a soporte.');
             }
@@ -521,7 +505,7 @@ router.get('/auth/discord/callback', async (req, res) => {
                 'INSERT INTO users (username, email, phone, password_hash, discord_id, unique_id) VALUES (?, ?, ?, ?, ?, ?)',
                 [generatedUsername, null, null, dummyPassword, discordUser.id, uniqueId]
             );
-            // ?? Los usuarios nuevos de Discord tambi¨¦n empiezan con 0 fichas
+            // ?? Los usuarios nuevos de Discord también empiezan con 0 fichas
             await pool.query('INSERT INTO wallets (user_id, balance_ntx) VALUES (?, 0)', [insertResult.insertId]);
 
             user = { id: insertResult.insertId, username: generatedUsername, role: 'user' };
@@ -533,7 +517,8 @@ router.get('/auth/discord/callback', async (req, res) => {
         res.redirect(`${FRONTEND_URL}/?discord_token=${token}`);
     } catch (error) {
         console.error("ERROR EN DISCORD CALLBACK:", error);
-        res.status(500).send(`Error interno: ${error.message}`);
+        // 🔥 P2-8: mensaje genérico (antes filtraba error.message al navegador)
+        res.status(500).send('Error interno al procesar el inicio de sesión con Discord');
     }
 });
 

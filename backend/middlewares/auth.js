@@ -38,8 +38,14 @@ async function verifyToken(req, res, next) {
         const decoded = jwt.verify(token, JWT_SECRET);
         const tokenHash = hashToken(token);
 
+        // 🔥 P1-8: valida sesión Y cuenta bloqueada en una sola consulta.
+        // Antes un usuario bloqueado seguía usando su token hasta que expirara
+        // (7 días) porque verifyToken no consultaba is_blocked.
+        // 🔥 P1-7: NOW() → UTC_TIMESTAMP() para alinear con la BD en UTC.
         const [rows] = await pool.query(
-            'SELECT token_hash FROM active_sessions WHERE user_id = ? AND expires_at > NOW()',
+            `SELECT s.token_hash FROM active_sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.user_id = ? AND s.expires_at > UTC_TIMESTAMP() AND u.is_blocked = 0`,
             [decoded.id]
         );
 

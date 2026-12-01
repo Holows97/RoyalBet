@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 
 const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
-const { hashPin } = require('../utils/pin');
+const { hashPin, verifyPin } = require('../utils/pin');
 // ===========================================================
 // VALIDADOR
 // ===========================================================
@@ -50,7 +50,7 @@ router.put('/user/profile', verifyToken, validateProfileUpdate, async (req, res)
 
         // ?? 4. Si el correo cambio, guardar la fecha para bloquear transferencias 24h
         if (emailChanged) {
-            await pool.query('UPDATE users SET email_changed_at = NOW() WHERE id = ?', [req.user.id]);
+            await pool.query('UPDATE users SET email_changed_at = UTC_TIMESTAMP() WHERE id = ?', [req.user.id]);
         }
 
         res.json({ message: 'Perfil actualizado' });
@@ -244,7 +244,12 @@ router.put('/user/password', verifyToken, validatePasswordChange, async (req, re
         const newHash = await bcrypt.hash(newPassword, salt);
         await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
 
-        res.json({ message: 'Contrasena actualizada correctamente' });
+        // 🔥 P1-8: cerrar la sesión activa tras cambiar la contraseña
+        // (si alguien robó el token, el cambio de contraseña lo invalida)
+        const { invalidateSession } = require('../middlewares/auth');
+        await invalidateSession(req.user.id);
+
+        res.json({ message: 'Contrasena actualizada correctamente. Vuelve a iniciar sesion.' });
     } catch (error) {
         res.status(500).json({ error: 'Error al cambiar contrasena' });
     }
@@ -254,12 +259,23 @@ router.put('/user/password', verifyToken, validatePasswordChange, async (req, re
 // ?? SEGURIDAD: el PIN ahora se guarda HASHEADO con bcrypt (antes en texto
 // plano). La verificación acepta los PIN legacy de la BD vieja.
 router.put('/user/paypin', verifyToken, validatePayPin, async (req, res) => {
-    const { pin } = req.body;
+    const { pin, oldPin } = req.body;
     if (!pin || pin.length < 4) return res.status(400).json({ error: 'El PIN debe tener al menos 4 digitos' });
     try {
+        // 🔥 P1-11: si ya existe un PIN, se exige el PIN actual para fijar uno
+        // nuevo (antes con solo la sesión robada se instalaba otro PIN y se
+        // podían autorizar retiros).
+        const [users] = await pool.query('SELECT pay_pin FROM users WHERE id = ?', [req.user.id]);
+        const currentPin = users[0]?.pay_pin;
+        if (currentPin) {
+            const check = await verifyPin(oldPin, currentPin);
+            if (!check.ok) {
+                return res.status(403).json({ error: 'Debes ingresar tu PIN actual para cambiarlo.' });
+            }
+        }
         const pinHash = await hashPin(pin);
         await pool.query(
-            'UPDATE users SET pay_pin = ?, pin_changed_at = NOW() WHERE id = ?', 
+            'UPDATE users SET pay_pin = ?, pin_changed_at = UTC_TIMESTAMP() WHERE id = ?',
             [pinHash, req.user.id]
         );
         res.json({ message: 'PIN configurado correctamente', has_pin: true });

@@ -1,4 +1,5 @@
-// pokerGame.js — Motor de mesa Texas Hold'em
+// pokerGame.js — Motor de mesa (Texas Hold'em · Omaha · Short Deck 6+)
+const crypto = require('crypto');
 const { determineWinners } = require('./pokerEngine');
 
 // 🔥 FIX: URL configurable del backend (para el VPS)
@@ -7,7 +8,9 @@ const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3000';
 // 🔥 FONDOS: porcentaje de rake configurable desde wallet_settings (caché 60s)
 // y token interno para los endpoints de dinero.
 const { getFundConfig, CONFIG_DEFAULTS } = require('./services/funds');
-const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN || 'royalbet-internal-default';
+// 🔥 SEGURIDAD (P1-6): token interno SIEMPRE desde internalAuth (sin fallback
+// silencioso; en producción el proceso exige INTERNAL_API_TOKEN definido).
+const { getInternalToken } = require('./middlewares/internalAuth');
 let CACHED_RAKE_PERCENT = CONFIG_DEFAULTS.rake_percent / 100;
 function refreshRakePercent() {
     getFundConfig().then(cfg => {
@@ -17,29 +20,48 @@ function refreshRakePercent() {
 refreshRakePercent();
 setInterval(refreshRakePercent, 60 * 1000).unref?.();
 
-// 🔥 SEGURIDAD: helper para llamadas internas motor→API con token interno
-function internalPost(path, payload) {
+// 🔥 SEGURIDAD: helper para llamadas internas motor→API con token interno.
+// Las llamadas que mueven dinero (cash-out, rake) se reintenta 1 vez a los
+// 5 segundos: si la API está caída en el momento del cash-out, el jugador
+// no pierde su saldo en silencio (P2-11).
+function internalPost(path, payload, retriesLeft = 1) {
     return fetch(`${BACKEND_URL}${path}`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'X-Internal-Token': INTERNAL_API_TOKEN,
+            'X-Internal-Token': getInternalToken(),
         },
         body: JSON.stringify(payload),
-    }).catch(err => console.error(`[Poker] Error en llamada interna ${path}:`, err));
+        signal: AbortSignal.timeout(8000),
+    }).catch(err => {
+        console.error(`[Poker] Error en llamada interna ${path}:`, err.message);
+        if (retriesLeft > 0) {
+            console.warn(`[Poker] Reintentando ${path} en 5s...`);
+            setTimeout(() => internalPost(path, payload, retriesLeft - 1), 5000);
+        }
+    });
 }
 
 const SUITS = ['♠', '♥', '♦', '♣'];
 const VALUES = ['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
+// 🔥 SHORT DECK (6+): el mazo no tiene 2, 3, 4 ni 5 (36 cartas)
+const SHORT_DECK_VALUES = ['6','7','8','9','10','J','Q','K','A'];
 
-function createDeck() {
-  const deck = [];
-  for (const s of SUITS) for (const v of VALUES) deck.push(v + s);
+// 🔥 SEGURIDAD (P1-9): Fisher-Yates con crypto.randomInt (antes Math.random,
+// predecible y no apto para un casino con dinero real).
+function shuffleDeck(deck) {
   for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = crypto.randomInt(0, i + 1);
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
   return deck;
+}
+
+function createDeck(gameType = 'holdem') {
+  const values = gameType === 'shortdeck' ? SHORT_DECK_VALUES : VALUES;
+  const deck = [];
+  for (const s of SUITS) for (const v of values) deck.push(v + s);
+  return shuffleDeck(deck);
 }
 
 class PokerTable {
@@ -48,7 +70,10 @@ class PokerTable {
   // reciben el state de todas las mesas.
   // 🔥 FIX #12: aceptar isPractice para no cobrar rake ni hacer cash-out en la práctica.
   // 🔥 MTT: aceptar isTournament + startingStack + onTournamentEnd para torneos reales.
-  constructor(io, { smallBlind = 5, bigBlind = 10, maxPlayers = 6, tableId = null, isPractice = false, isTournament = false, tournamentId = null, startingStack = 3000, blindUpPercent = 1.25, onTournamentEnd = null, autoStart = true } = {}) {
+  // 🔥 REGLAS: gameType = 'holdem' | 'omaha' | 'shortdeck' (evaluador y mazo correctos por mesa).
+  // 🔥 MTT GLOBAL: onTableFinished/onPlayerEliminated → el coordinador MTT decide
+  // cuándo termina el TORNEO COMPLETO (no cada mesa por separado).
+  constructor(io, { smallBlind = 5, bigBlind = 10, maxPlayers = 6, tableId = null, isPractice = false, isTournament = false, tournamentId = null, startingStack = 3000, blindUpPercent = 1.25, onTournamentEnd = null, autoStart = true, gameType = 'holdem', onTableFinished = null, onPlayerEliminated = null } = {}) {
     this.io = io;
     this.tableId = tableId;
     this.isPractice = isPractice; // 🔥 NUEVO: Bandera de práctica
@@ -56,8 +81,12 @@ class PokerTable {
     this.tournamentId = tournamentId;
     this.startingStack = startingStack;
     this.blindUpPercent = blindUpPercent;
-    this.onTournamentEnd = onTournamentEnd; // callback async para pagar premios
+    this.onTournamentEnd = onTournamentEnd; // callback async para pagar premios (compat 1 mesa)
+    this.onTableFinished = onTableFinished; // 🔥 MTT: aviso por mesa (coordinador global)
+    this.onPlayerEliminated = onPlayerEliminated; // 🔥 MTT: orden global de eliminación
     this.autoStart = autoStart; // 🔥 MTT: false = no arrancar mano al sentarse (esperar al seeding completo)
+    this.gameType = ['holdem', 'omaha', 'shortdeck'].includes(gameType) ? gameType : 'holdem';
+    this.holeCardsCount = this.gameType === 'omaha' ? 4 : 2;
     this.baseSmallBlind = smallBlind;
     this.baseBigBlind = bigBlind;
 
@@ -316,15 +345,17 @@ class PokerTable {
     this.handNumber++;
     this.pot = 0;
     this.communityCards = [];
-    this.deck = createDeck();
+    this.deck = createDeck(this.gameType);
     this.phase = 'preflop';
     this.currentBet = this.bigBlind;
     this.minRaise = this.bigBlind;
 
+    // 🔥 REGLAS: Omaha reparte 4 cartas a cada jugador (2 en Hold'em/Short Deck)
     this.seats.forEach(p => {
       if (p) {
         if (p.chips > 0) {
-          p.cards = [this.deck.pop(), this.deck.pop()];
+          p.cards = [];
+          for (let c = 0; c < this.holeCardsCount; c++) p.cards.push(this.deck.pop());
           p.status = 'playing';
           p.currentBet = 0;
           p.totalBet = 0;
@@ -589,7 +620,8 @@ class PokerTable {
         cards: p.cards, communityCard: this.communityCards, communityCards: this.communityCards
       }));
 
-      const { winners, all } = determineWinners(evalPlayers);
+      // 🔥 REGLAS: el evaluador depende del tipo de mesa (holdem/omaha/shortdeck)
+      const { winners, all } = determineWinners(evalPlayers, this.gameType);
 
       // 🔥 FIX #12: Si es práctica, no se cobra rake
       // 🔥 MTT: los torneos tampoco pagan rake por bote (su comisión es la
@@ -732,17 +764,28 @@ class PokerTable {
   }
 
   // 🔥 NUEVO: Trackear jugadores que acaban de ser eliminados (chips === 0)
+  // 🔥 MTT: cada eliminación se informa al coordinador del torneo para llevar
+  // el ORDEN GLOBAL de eliminación entre todas las mesas.
   trackEliminations() {
     this.seats.forEach(p => {
       if (p && p.chips === 0 && !this.eliminationOrder.find(e => e.userId === p.userId)) {
-        this.eliminationOrder.push({ userId: p.userId, username: p.username });
+        const entry = { userId: p.userId, username: p.username };
+        this.eliminationOrder.push(entry);
+        if (this.isTournament && typeof this.onPlayerEliminated === 'function') {
+          try { this.onPlayerEliminated(this, entry); } catch (err) {
+            console.error(`[Poker] Error en onPlayerEliminated (${this.tableId}):`, err);
+          }
+        }
       }
     });
   }
 
-  // 🔥 NUEVO: Detectar si el torneo terminó (solo 1 jugador con fichas)
-  // y emitir el podio con los primeros lugares.
-  // 🔥 MTT: aplica tanto a práctica como a torneos reales (isTournament).
+  // 🔥 NUEVO: Detectar si la MESA terminó (solo 1 jugador con fichas) y emitir
+  // el podio PARCIAL de esta mesa.
+  // 🔥 MTT GLOBAL (P0-4): si hay coordinador (onTableFinished), la mesa SOLO
+  // informa su fin; el podio y el pago se deciden a nivel de TORNEO COMPLETO
+  // (antes cada mesa pagaba el prize pool entero al terminar → pago prematuro
+  // e incorrecto con 2+ mesas).
   checkTournamentEnd() {
     if (!this.isPractice && !this.isTournament) return;
     const playersWithChips = this.seats.filter(p => p !== null && p.chips > 0);
@@ -756,7 +799,19 @@ class PokerTable {
       ordered.forEach((e) => {
         podium.push({ userId: e.userId, username: e.username, chips: 0, position: podium.length + 1 });
       });
-      console.log(`[Poker] Torneo terminado en ${this.tableId}. Ganador: ${winner.username}`);
+      console.log(`[Poker] Mesa de torneo ${this.tableId} terminada. Ganador de mesa: ${winner.username}`);
+
+      if (this.isTournament && typeof this.onTableFinished === 'function') {
+        // Coordinador MTT: la mesa solo reporta; el pago es global.
+        const cb = this.onTableFinished;
+        this.onTableFinished = null; // esta mesa reporta una sola vez
+        Promise.resolve().then(() => cb(this, podium)).catch(err =>
+          console.error(`[MTT] Error en onTableFinished de ${this.tableId}:`, err));
+        this.eliminationOrder = [];
+        return;
+      }
+
+      // Compatibilidad: práctica y MTT de una sola mesa sin coordinador.
       this.emitToTable('tournamentEnd', podium);
       if (this.isTournament && typeof this.onTournamentEnd === 'function') {
         const cb = this.onTournamentEnd;
@@ -858,6 +913,7 @@ class PokerTable {
       tableId: this.tableId,
       isTournament: this.isTournament,
       tournamentId: this.tournamentId,
+      gameType: this.gameType,
       seats: cleanSeats, pot: this.pot, communityCards: this.communityCards,
       phase: this.phase, currentTurn: this.currentTurn,
       currentBet: this.currentBet, minRaise: this.minRaise,

@@ -6,7 +6,7 @@ node_modules/
 .env
 .env.*
 *.env
-notepad .env
+!.env.example
 
 # Builds y logs
 dist/
@@ -15,8 +15,14 @@ build/
 npm-debug.log*
 yarn-error.log*
 
-# Datos sensibles locales (descomenta si decides no versionar data/)
-# data/
+# Archivos de trabajo / restos que no van al repo
+*.rar
+*BACKUP*
+*.bak
+Nuevo documento de texto.txt
+
+# Datos sensibles locales
+data/
 
 # Sistema operativo
 .DS_Store

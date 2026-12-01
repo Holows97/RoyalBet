@@ -31,8 +31,10 @@ const CLUB_TIERS = {
 const CHIP_EXCHANGE_RATE = 1;
 
 // Genera un código único para encontrar el club por su ID (CLUB####)
+// 🔥 P1-1: crypto.randomInt en lugar de Math.random
 function generateClubCode() {
-  return 'CLUB' + Math.floor(1000 + Math.random() * 9000);
+  const crypto = require('crypto');
+  return 'CLUB' + crypto.randomInt(1000, 10000);
 }
 
 // Rol del usuario en un club: 'owner' | 'moderator' | 'member' | null
@@ -92,7 +94,11 @@ router.post('/clubs/create', verifyToken, validateClubCreate, async (req, res) =
         );
 
         await connection.commit();
-        const [clubs] = await connection.query('SELECT * FROM clubs WHERE id = ?', [club_id]);
+        // 🔥 P1-5: columnas explícitas (SELECT * filtraba discord_client_secret al cliente)
+        const [clubs] = await connection.query(
+            'SELECT id, name, code, owner_id, max_players, tier, chip_balance, avatar_url, description, discord_client_id, discord_redirect_uri FROM clubs WHERE id = ?',
+            [club_id]
+        );
         res.json({ message: 'Club creado exitosamente', club: clubs[0] });
     } catch (error) {
         await connection.rollback();
@@ -118,8 +124,11 @@ router.post('/clubs/join', verifyToken, validateClubJoin, async (req, res) => {
         const [existing] = await connection.query('SELECT id FROM club_members WHERE user_id = ?', [user_id]);
         if (existing.length > 0) throw new Error('Ya perteneces a un club');
 
+        // 🔥 P1-5: columnas explícitas (sin discord_client_secret)
         const [clubs] = await connection.query(
-            'SELECT * FROM clubs WHERE UPPER(code) = ? OR id = ?',
+            `SELECT id, name, code, owner_id, max_players, tier, chip_balance, avatar_url, description,
+                    discord_client_id, discord_redirect_uri
+             FROM clubs WHERE UPPER(code) = ? OR id = ?`,
             [normalized, parseInt(normalized.replace(/\D/g, ''), 10) || 0]
         );
         if (clubs.length === 0) throw new Error('Club no encontrado con ese codigo');
@@ -181,7 +190,14 @@ router.get('/clubs/my-club', verifyToken, async (req, res) => {
         const club_id = memberships[0].club_id;
         const my_role = memberships[0].role;
 
-        const [clubs] = await pool.query('SELECT * FROM clubs WHERE id = ?', [club_id]);
+        // 🔥 P1-5: columnas explícitas (SELECT * filtraba discord_client_secret
+        // a TODOS los socios del club; discord_client_id es público, el secreto no)
+        const [clubs] = await pool.query(
+            `SELECT id, name, code, owner_id, max_players, tier, chip_balance, avatar_url, description,
+                    discord_client_id, discord_redirect_uri
+             FROM clubs WHERE id = ?`,
+            [club_id]
+        );
         const club = clubs[0];
 
         const [players] = await pool.query('SELECT COUNT(*) as count FROM club_members WHERE club_id = ?', [club_id]);
@@ -428,6 +444,11 @@ router.post('/clubs/chips/grant', verifyToken, validateClubChips, async (req, re
         );
         if (targets.length === 0) throw new Error('Ese usuario no es miembro de tu club');
         if (targets[0].role === 'owner') throw new Error('No puedes enviarte fichas a ti mismo como dueño');
+        // 🔥 P2-6: el moderador tampoco puede auto-otorgarse fichas (antes solo
+        // el dueño estaba bloqueado y un moderador se las regalaba a sí mismo)
+        if (Number(targetUserId) === Number(user_id)) {
+            throw new Error('No puedes otorgarte fichas a ti mismo; pídelas al dueño del club');
+        }
 
         const [clubs] = await connection.query('SELECT chip_balance FROM clubs WHERE id = ? FOR UPDATE', [club_id]);
         if (Number(clubs[0].chip_balance) < amount) throw new Error('El club no tiene suficientes fichas');
@@ -811,7 +832,8 @@ router.get('/clubs/earnings', verifyToken, async (req, res) => {
             [club_id]
         );
         const [last24h] = await pool.query(
-            "SELECT COALESCE(SUM(rake_amount),0) as rake_24h FROM rake_ledger WHERE source = 'club' AND club_id = ? AND created_at >= NOW() - INTERVAL 24 HOUR",
+            // 🔥 P1-7: UTC_TIMESTAMP() para alinear con la BD en UTC
+            "SELECT COALESCE(SUM(rake_amount),0) as rake_24h FROM rake_ledger WHERE source = 'club' AND club_id = ? AND created_at >= UTC_TIMESTAMP() - INTERVAL 24 HOUR",
             [club_id]
         );
         const [clubs] = await pool.query('SELECT chip_balance FROM clubs WHERE id = ?', [club_id]);

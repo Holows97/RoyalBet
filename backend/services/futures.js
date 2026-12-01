@@ -52,6 +52,16 @@ async function refundGame(game, reason) {
         for (const userId of game.players) {
             await connection.query("UPDATE wallets SET balance_ntx = balance_ntx + ? WHERE user_id = ?", [game.entry, userId]);
         }
+        // 🔥 P0-4: marcar también las inscripciones de la BD como reembolsadas,
+        // para que la recuperación al arrancar no reembolse dos veces el mismo torneo.
+        try {
+            await connection.query(
+                "UPDATE tournament_registrations SET status = 'refunded' WHERE game_id = ? AND status = 'paid'",
+                [String(game.id)]
+            );
+        } catch (regErr) {
+            console.warn(`[Futures] No se pudo actualizar tournament_registrations de ${game.id}:`, regErr.message);
+        }
         await connection.commit();
         console.log(`[Futures] Reembolsado ${game.entry} x ${game.players.length} jugadores (${reason}) en ${game.id}`);
         game.players = [];

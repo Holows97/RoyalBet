@@ -51,12 +51,54 @@ const disconnectTimeouts = {};
 const GRACE_PERIOD_MS = 60000;
 
 const TABLE_CONFIGS = {
-  'omaha-05-1':     { smallBlind: 0.25, bigBlind: 0.5,  maxPlayers: PLAYERS_PER_MESA },
-  'holdem-1-2':     { smallBlind: 1,    bigBlind: 2,    maxPlayers: PLAYERS_PER_MESA },
-  'holdem-2-4':     { smallBlind: 5,    bigBlind: 10,   maxPlayers: PLAYERS_PER_MESA },
-  'holdem-5-10':    { smallBlind: 10,   bigBlind: 20,   maxPlayers: PLAYERS_PER_MESA },
-  'shortdeck-10-20':{ smallBlind: 20,   bigBlind: 40,   maxPlayers: PLAYERS_PER_MESA },
+  'omaha-05-1':     { smallBlind: 0.25, bigBlind: 0.5,  maxPlayers: PLAYERS_PER_MESA, minBuyIn: 20,   maxBuyIn: 100,  gameType: 'omaha' },
+  'holdem-1-2':     { smallBlind: 1,    bigBlind: 2,    maxPlayers: PLAYERS_PER_MESA, minBuyIn: 100,  maxBuyIn: 250,  gameType: 'holdem' },
+  'holdem-2-4':     { smallBlind: 5,    bigBlind: 10,   maxPlayers: PLAYERS_PER_MESA, minBuyIn: 250,  maxBuyIn: 500,  gameType: 'holdem' },
+  'holdem-5-10':    { smallBlind: 10,   bigBlind: 20,   maxPlayers: PLAYERS_PER_MESA, minBuyIn: 500,  maxBuyIn: 1000, gameType: 'holdem' },
+  'shortdeck-10-20':{ smallBlind: 20,   bigBlind: 40,   maxPlayers: PLAYERS_PER_MESA, minBuyIn: 1000, maxBuyIn: 2000, gameType: 'shortdeck' },
 };
+
+// 🔥 SEGURIDAD (P0-1): verificación del pago del buy-in.
+// El motor NUNCA confía en el buyInAmount que envía el cliente: antes de
+// sentar o recargar, consume EXACTAMENTE un registro de poker_buys creado por
+// el endpoint HTTP /poker/buy-in (que sí descontó la billetera). Si no hay
+// registro pagado que coincida (usuario, mesa y monto), el sitDown se rechaza.
+const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3000';
+const { getInternalToken } = require('./middlewares/internalAuth');
+
+async function consumeBuyIn(userId, tableId, amount) {
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/poker/internal/consume-buy-in`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': getInternalToken() },
+      body: JSON.stringify({ userId, tableId: String(tableId).slice(0, 80), amount }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return { ok: false, error: 'El servidor de fondos rechazó el buy-in' };
+    const data = await resp.json();
+    return data.ok ? { ok: true } : { ok: false, error: data.error || 'Buy-in no encontrado' };
+  } catch (err) {
+    console.error('[Poker] Error verificando buy-in con la API:', err.message);
+    return { ok: false, error: 'No se pudo verificar el pago del buy-in. Intenta de nuevo.' };
+  }
+}
+
+// Revierte un buy-in ya consumido (status 'seated'): marca la fila como
+// 'refunded' y devuelve el monto a la billetera. Se usa si el asiento o el
+// rebuy fallan DESPUÉS de consumir el pago, para no dejar saldo atrapado.
+async function revertBuyIn(userId, tableId, amount) {
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/poker/internal/consume-buy-in`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': getInternalToken() },
+      body: JSON.stringify({ userId, tableId: String(tableId).slice(0, 80), amount, action: 'revert' }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) console.error('[Poker] La API rechazó la reversión del buy-in');
+  } catch (err) {
+    console.error('[Poker] Error revirtiendo buy-in con la API:', err.message);
+  }
+}
 
 // ============================================================
 // Helpers de IDs auto-spawneados
@@ -191,13 +233,21 @@ io.on('connection', (socket) => {
     if (!isValidTableId(tableId)) return respond(false, 'Mesa inválida');
 
     let buyInAmount = Number(data.buyInAmount);
+    // 🔥 SEGURIDAD (P0-1): ya NO se acepta un monto por defecto. Un monto
+    // inválido se rechaza: sin buy-in pagado no hay fichas.
     if (!Number.isFinite(buyInAmount) || buyInAmount <= 0) {
-      buyInAmount = 1000;
-      console.warn(`[Poker] buyInAmount inválido para ${username}, usando 1000 por defecto`);
+      return respond(false, 'Monto de buy-in inválido');
     }
 
     const config = getConfigForTable(tableId);
     const existingTable = activeTables[tableId];
+
+    // 🔥 SEGURIDAD (P0-1): el buy-in debe respetar los límites de la mesa
+    // (mismo control que el endpoint HTTP, defensa en profundidad).
+    if (config.minBuyIn && config.maxBuyIn &&
+        (buyInAmount < config.minBuyIn || buyInAmount > config.maxBuyIn)) {
+      return respond(false, `Buy-in debe estar entre ${config.minBuyIn} y ${config.maxBuyIn} NTX-20`);
+    }
 
     // 1) ¿Ya está sentado en ESTA mesa? → reconexión + rebuy
     // 🔥 FLUJO RE-BUY: cuando un jugador se queda sin fichas (modo espectador)
@@ -219,8 +269,17 @@ io.on('connection', (socket) => {
         if (!rr.ok) return respond(false, rr.error);
       }
 
+      // 🔥 SEGURIDAD (P0-1): el rebuy también consume un registro pagado.
+      const consumed = await consumeBuyIn(userId, tableId, buyInAmount);
+      if (!consumed.ok) return respond(false, consumed.error);
+
       const r = existingTable.addChips(userId, buyInAmount);
-      if (!r.ok) return respond(false, r.error);
+      if (!r.ok) {
+        // El registro quedó consumido pero addChips falló: revertir la fila
+        // (status 'refunded') y devolver el dinero vía el canal interno.
+        await revertBuyIn(userId, tableId, buyInAmount);
+        return respond(false, r.error);
+      }
 
       // 🔥 Actualizar/crear el registro de mesa activa sin duplicados
       try {
@@ -290,6 +349,13 @@ io.on('connection', (socket) => {
     socketToTable[socket.id] = tableId;
     socket.join(tableId);
 
+    // 🔥 SEGURIDAD (P0-1): consumir el buy-in PAGADO justo antes de sentar.
+    // Si no hay registro poker_buys que coincida (usuario + mesa + monto),
+    // el jugador NO recibe fichas. La vía de escape si algo falla después es
+    // el reembolso público /poker/cash-out (solo contra registros 'paid').
+    const consumed = await consumeBuyIn(userId, tableId, buyInAmount);
+    if (!consumed.ok) return respond(false, consumed.error);
+
     // 🔥 AGREGADO: data.avatar_url || null
     const r = table.seat(
       socket.id,
@@ -299,7 +365,11 @@ io.on('connection', (socket) => {
       data.seatIndex,
       data.avatar_url || null
     );
-    if (!r.ok) return respond(false, r.error);
+    if (!r.ok) {
+      // Compensar: revertir el buy-in consumido si el asiento falló por carrera
+      await revertBuyIn(userId, tableId, buyInAmount);
+      return respond(false, r.error);
+    }
 
     // 🔥 7) GUARDAR EN BASE DE DATOS QUE SE SENTÓ (UPSERT para evitar duplicados)
     try {

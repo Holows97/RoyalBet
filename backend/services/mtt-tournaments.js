@@ -30,6 +30,47 @@ function init(socketIo) {
 }
 
 // ------------------------------------------------------------
+// 🔥 P0-4: FIN DE TORNEO A NIVEL GLOBAL
+// Cada mesa informa su fin (onTableFinished); el torneo SOLO se paga cuando
+// TODAS las mesas terminaron (cada una con 1 jugador con fichas). El podio
+// global ordena a los sobrevivientes por fichas y luego completa con el
+// orden global de eliminación. Antes, la primera mesa que terminaba pagaba
+// el prize pool completo con un podio parcial (pago prematuro e incorrecto).
+// ------------------------------------------------------------
+function handleTableFinished(mtt, table, tablePodium) {
+  mtt.finishedTables.add(table.tableId);
+  const allFinished = mtt.tables.every(t => mtt.finishedTables.has(t.tableId));
+  if (!allFinished) {
+    console.log(`[MTT] ${mtt.game?.id}: mesa ${table.tableId} terminada (${mtt.finishedTables.size}/${mtt.tables.length}). El torneo sigue en juego.`);
+    return;
+  }
+
+  // Sobrevivientes (1 por mesa), ordenados por fichas → posiciones finales
+  const survivors = [];
+  for (const t of mtt.tables) {
+    for (const p of t.seats) {
+      if (p && p.chips > 0) survivors.push(p);
+    }
+  }
+  survivors.sort((a, b) => b.chips - a.chips);
+
+  const podium = survivors.map((p, i) => ({
+    userId: p.userId, username: p.username, chips: p.chips, position: i + 1,
+  }));
+  // El resto del podio sale del orden global de eliminación (el último
+  // eliminado queda inmediatamente detrás de los sobrevivientes)
+  for (let i = mtt.eliminated.length - 1; i >= 0; i--) {
+    const e = mtt.eliminated[i];
+    podium.push({ userId: e.userId, username: e.username, chips: 0, position: podium.length + 1 });
+  }
+
+  if (!mtt.paid) {
+    mtt.paid = true;
+    payoutTournament(mtt, podium);
+  }
+}
+
+// ------------------------------------------------------------
 // Reparto de premios en NTX-20 + registro en game_history
 // ------------------------------------------------------------
 async function payoutTournament(mtt, podium) {
@@ -147,6 +188,9 @@ async function startTournament(game) {
     game,
     registeredCount: seatedIds.length,
     tables: [],
+    eliminated: [],        // 🔥 P0-4: orden GLOBAL de eliminación entre todas las mesas
+    finishedTables: new Set(), // 🔥 P0-4: mesas ya terminadas
+    paid: false,           // 🔥 P0-4: el torneo se paga UNA sola vez
   };
 
   for (let t = 0; t < numTables; t++) {
@@ -162,7 +206,10 @@ async function startTournament(game) {
       startingStack: STARTING_STACK,
       blindUpPercent: 1.25,
       autoStart: false, // 🔥 MTT: no arrancar hasta sentar a TODOS los inscritos
-      onTournamentEnd: (podium) => payoutTournament(mtt, podium),
+      // 🔥 P0-4: la mesa SOLO informa su fin; el podio y el pago se deciden
+      // cuando TODAS las mesas del torneo terminaron (handleTableFinished).
+      onTableFinished: (finishedTable, tablePodium) => handleTableFinished(mtt, finishedTable, tablePodium),
+      onPlayerEliminated: (elimTable, player) => mtt.eliminated.push(player),
     });
     mtt.tables.push(table);
   }
@@ -303,6 +350,52 @@ function attachPlayer(socket, userId, tableId = null) {
   return table;
 }
 
+// ------------------------------------------------------------
+// 🔥 P0-4: RECUPERACIÓN AL ARRANCAR — reembolso de inscripciones huérfanas.
+// El estado de torneos vive en memoria: si el proceso se reinicia, TODAS las
+// inscripciones marcadas 'paid' en tournament_registrations quedan sin torneo
+// que las respalde (sus mesas desaparecieron). Al arrancar se reembolsan y
+// se marca la fila como 'refunded'. Así nadie pierde saldo por un despliegue.
+// ------------------------------------------------------------
+async function recoverOrphanRegistrations() {
+  try {
+    const [rows] = await pool.query(
+      "SELECT id, game_id, user_id, entry_amount FROM tournament_registrations WHERE status = 'paid'"
+    );
+    if (rows.length === 0) return { refunded: 0 };
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      for (const r of rows) {
+        const amount = Number(r.entry_amount) || 0;
+        if (amount > 0) {
+          await connection.query('UPDATE wallets SET balance_ntx = balance_ntx + ? WHERE user_id = ?', [amount, r.user_id]);
+        }
+        await connection.query("UPDATE tournament_registrations SET status = 'refunded' WHERE id = ?", [r.id]);
+        await connection.query(
+          `INSERT INTO user_notifications (user_id, title, message, type)
+           VALUES (?, ?, ?, 'warning')`,
+          [r.user_id, 'Torneo interrumpido',
+           `El servidor se reinició durante el torneo. Tu entrada (${amount} NTX-20) fue reembolsada automáticamente.`]
+        );
+      }
+      await connection.commit();
+      console.log(`[MTT] Recuperación: ${rows.length} inscripción(es) huérfana(s) reembolsada(s) al arrancar.`);
+      return { refunded: rows.length };
+    } catch (err) {
+      await connection.rollback();
+      console.error('[MTT] Error en recuperación de inscripciones:', err.message);
+      return { refunded: 0, error: err.message };
+    } finally {
+      connection.release();
+    }
+  } catch (err) {
+    console.error('[MTT] No se pudo leer tournament_registrations al arrancar:', err.message);
+    return { refunded: 0, error: err.message };
+  }
+}
+
 function getActiveTournamentSummaries() {
   const out = [];
   for (const [gameId, mtt] of activeMTTs.entries()) {
@@ -329,6 +422,7 @@ function getActiveTournamentSummaries() {
 module.exports = {
   init,
   startTournament,
+  recoverOrphanRegistrations,
   getMTTByGame,
   findTableByUser,
   findTablesByUser,

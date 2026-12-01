@@ -50,6 +50,10 @@ export default function Security({
   // Estados para los Modales
   const [showPinEntryModal, setShowPinEntryModal] = useState(false);
   const [showConfirmPinModal, setShowConfirmPinModal] = useState(false);
+  // 🔥 P1-11: si el usuario ya tiene PIN, primero se captura el PIN ACTUAL
+  // y luego el nuevo (el backend exige el actual para permitir el cambio).
+  const [pinStage, setPinStage] = useState('new'); // 'old' = pedir actual | 'new' = pedir nuevo
+  const [oldPinVal, setOldPinVal] = useState('');
   
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   
@@ -103,8 +107,15 @@ export default function Security({
     if (val.length <= 6) {
       setNewPin(val);
       if (val.length === 6) {
-        setShowPinEntryModal(false);
-        setShowConfirmPinModal(true);
+        if (pinStage === 'old') {
+          // Primer paso (cambio): guardar el PIN actual y pedir el nuevo
+          setOldPinVal(val);
+          setNewPin('');
+          setPinStage('new');
+        } else {
+          setShowPinEntryModal(false);
+          setShowConfirmPinModal(true);
+        }
       }
     }
   };
@@ -112,9 +123,11 @@ export default function Security({
   // 🔥 CORREGIDO: Espera a que el backend guarde el PIN antes de cerrar 🔥
   const handleConfirmPinChange = async () => {
     setShowConfirmPinModal(false);
-    const success = await handleSavePin({ preventDefault: () => {} });
+    const success = await handleSavePin({ preventDefault: () => {} }, oldPinVal);
     if (success) {
       setNewPin('');
+      setOldPinVal('');
+      setPinStage('new');
     }
   };
 
@@ -122,6 +135,8 @@ export default function Security({
   const handleToggleSwitch = () => {
     if (!hasPin) {
       setNewPin('');
+      setOldPinVal('');
+      setPinStage('new');
       setShowPinEntryModal(true);
       showToast('Debes configurar un PIN de 6 dígitos primero', 'info');
     } else {
@@ -209,7 +224,9 @@ export default function Security({
             <button onClick={() => setShowPinEntryModal(false)} style={{ position: 'absolute', top: '15px', right: '15px', background: 'transparent', border: 'none', color: '#a0aec0', fontSize: '1.5rem', cursor: 'pointer', zIndex: 10 }}>×</button>
             
             <h3 style={{ color: '#fff', margin: '0 0 10px 0', fontSize: '1.2rem', fontWeight: 'bold' }}>PIN Code De Pago</h3>
-            <p style={{ color: '#a0aec0', marginBottom: '25px', fontSize: '0.9rem' }}>Introduzca PIN Code de pago de 6 dígitos</p>
+            <p style={{ color: '#a0aec0', marginBottom: '25px', fontSize: '0.9rem' }}>
+              {pinStage === 'old' ? 'Introduzca su PIN ACTUAL para autorizar el cambio' : 'Introduzca PIN Code de pago de 6 dígitos'}
+            </p>
             
             <div style={{ position: 'relative', display: 'flex', gap: '10px', justifyContent: 'center', marginBottom: '20px' }}>
               {[...Array(6)].map((_, index) => (
@@ -348,7 +365,11 @@ export default function Security({
             <div className="security-row-left">{SafeIcons.Key ? <SafeIcons.Key /> : '🔑'} PIN Code de pago</div>
             <div className="security-row-right">
               <span>{hasPin ? 'Ya ajuste' : 'No ajuste'}</span>
-              <span className="action-link" onClick={() => { setNewPin(''); setShowPinEntryModal(true); }}>
+              <span className="action-link" onClick={() => {
+                // 🔥 P1-11: con PIN existente se pide primero el PIN actual
+                setNewPin(''); setOldPinVal(''); setPinStage(hasPin ? 'old' : 'new');
+                setShowPinEntryModal(true);
+              }}>
                 {hasPin ? 'Cambiar' : 'Ajuste'}
               </span>
             </div>

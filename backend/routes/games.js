@@ -459,10 +459,12 @@ router.post('/poker/cash-out', verifyToken, validateCashOut, async (req, res) =>
         await connection.beginTransaction();
 
         // Buscar un buy-in reciente SIN reembolsar con el mismo monto
+        // 🔥 FIX TIEMPO: UTC_TIMESTAMP() (antes NOW(): con la BD en otra zona
+        // horaria el reembolso expiraba de forma errática)
         const [buys] = await connection.query(
             `SELECT id FROM poker_buys
               WHERE user_id = ? AND amount = ? AND status = 'paid'
-                AND created_at > (NOW() - INTERVAL 15 MINUTE)
+                AND created_at > (UTC_TIMESTAMP() - INTERVAL 15 MINUTE)
               ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
             [userId, amount]
         );
@@ -505,6 +507,82 @@ router.post('/poker/internal/cash-out', requireInternal, async (req, res) => {
     } catch (error) {
         console.error('Error al procesar el cash-out interno:', error);
         res.status(500).json({ error: 'Error al procesar el cash-out' });
+    }
+});
+
+// 🔥 SEGURIDAD (P0-1) — ENDPOINT INTERNO (motor de poker → API):
+// Consume EXACTAMENTE un buy-in pagado (poker_buys status 'paid') al sentar
+// o recargar a un jugador. Es la pieza que impide que el socket sitDown
+// otorgue fichas sin pago: sin registro coincidente (usuario + mesa + monto)
+// no hay fichas. action='revert' revierte un consumo fallido (status 'seated'
+// → 'refunded') y devuelve el dinero a la billetera.
+router.post('/poker/internal/consume-buy-in', requireInternal, async (req, res) => {
+    const { userId, tableId, amount, action } = req.body;
+    const uid = Number(userId);
+    const amt = Number(amount);
+    const isRevert = action === 'revert';
+
+    if (!Number.isInteger(uid) || uid <= 0 || !Number.isFinite(amt) || amt <= 0 || !tableId) {
+        return res.status(400).json({ error: 'Datos invalidos para consumir el buy-in' });
+    }
+
+    // Defensa en profundidad: el monto debe respetar los límites de la mesa
+    const config = findConfigByTableId(String(tableId));
+    if (!config) return res.status(400).json({ ok: false, error: 'Mesa no válida para buy-in con NTX-20' });
+    if (amt < config.minBuyIn || amt > config.maxBuyIn) {
+        return res.status(400).json({ ok: false, error: `Buy-in debe estar entre ${config.minBuyIn} y ${config.maxBuyIn} NTX-20` });
+    }
+
+    let connection;
+    try {
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+
+        if (isRevert) {
+            // Revertir el consumo más reciente de ESTE usuario/mesa/monto
+            const [rows] = await connection.query(
+                `SELECT id FROM poker_buys
+                  WHERE user_id = ? AND table_id = ? AND amount = ? AND status = 'seated'
+                  ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+                [uid, String(tableId).slice(0, 80), amt]
+            );
+            if (rows.length === 0) {
+                await connection.rollback();
+                return res.status(404).json({ ok: false, error: 'No hay buy-in consumido para revertir' });
+            }
+            await connection.query("UPDATE poker_buys SET status = 'refunded' WHERE id = ?", [rows[0].id]);
+            await connection.query('UPDATE wallets SET balance_ntx = balance_ntx + ? WHERE user_id = ?', [amt, uid]);
+            await connection.commit();
+            return res.json({ ok: true, reverted: true });
+        }
+
+        // Consumir el buy-in 'paid' más antiguo que coincida (FIFO, una sola vez)
+        const [rows] = await connection.query(
+            `SELECT id FROM poker_buys
+              WHERE user_id = ? AND table_id = ? AND amount = ? AND status = 'paid'
+              ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
+            [uid, String(tableId).slice(0, 80), amt]
+        );
+        if (rows.length === 0) {
+            await connection.rollback();
+            return res.status(402).json({
+                ok: false,
+                error: 'No hay un buy-in pagado para ese monto en esta mesa. Compra fichas primero.',
+            });
+        }
+        await connection.query("UPDATE poker_buys SET status = 'seated' WHERE id = ?", [rows[0].id]);
+        await connection.commit();
+        res.json({ ok: true });
+    } catch (error) {
+        // rollback solo si la conexión llegó a abrirse (p.ej. sin MySQL el
+        // getConnection() falla antes de la transacción)
+        if (typeof connection?.rollback === 'function') {
+            try { await connection.rollback(); } catch (e) { /* noop */ }
+        }
+        console.error('Error al consumir buy-in interno:', error.message);
+        res.status(500).json({ ok: false, error: 'Error al procesar el buy-in' });
+    } finally {
+        if (typeof connection?.release === 'function') connection.release();
     }
 });
 

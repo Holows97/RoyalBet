@@ -1,24 +1,27 @@
 // backend/middlewares/internalAuth.js
 // ============================================================
 // Protección de endpoints INTERNOS de dinero:
-//   - /api/poker/internal/process-rake   (llamado por el motor de poker)
 //   - /api/poker/internal/cash-out       (llamado por el motor de poker)
+//   - /api/poker/internal/consume-buy-in (llamado por el motor de poker)
+//   - /api/poker/internal/process-rake   (llamado por el motor de poker)
 // El motor (server.js y pokerServer.js) envía el header
 //   X-Internal-Token: <INTERNAL_API_TOKEN>
-// Si INTERNAL_API_TOKEN no está definido en el .env se usa un valor
-// por defecto (con aviso en consola) para no romper despliegues,
-// pero SE RECOMIENDA definirlo en producción.
+// 🔥 SEGURIDAD (P1-6): ya NO existe token por defecto. En producción el
+// proceso exige INTERNAL_API_TOKEN definido (fail-fast, igual que JWT_SECRET);
+// con NODE_ENV != production solo avisa en consola para no romper el dev.
 // ============================================================
-const FALLBACK_TOKEN = 'royalbet-internal-default';
-let warned = false;
-
 function getInternalToken() {
     const t = process.env.INTERNAL_API_TOKEN;
-    if (!t && !warned) {
-        warned = true;
-        console.warn('⚠️  INTERNAL_API_TOKEN no definido: los endpoints internos usan el token por defecto. Define INTERNAL_API_TOKEN en tu .env de producción.');
+    if (!t) {
+        if (process.env.NODE_ENV === 'production') {
+            console.error('❌ FATAL: INTERNAL_API_TOKEN no está definido. Los endpoints internos de dinero quedarían abiertos. Define INTERNAL_API_TOKEN en el .env.');
+            process.exit(1);
+        }
+        console.warn('⚠️  INTERNAL_API_TOKEN no definido (solo permitido fuera de producción). Define INTERNAL_API_TOKEN en tu .env de producción.');
+        // Dev-local: token derivado del JWT_SECRET para no usar un valor público fijo
+        return `dev-internal-${process.env.JWT_SECRET || 'local'}`;
     }
-    return t || FALLBACK_TOKEN;
+    return t;
 }
 
 function requireInternal(req, res, next) {

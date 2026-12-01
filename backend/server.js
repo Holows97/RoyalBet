@@ -71,14 +71,19 @@ const { init } = require('./services/practice-table');
 init(io);
 
 // 🔥 MTT: inicializar el motor de torneos multimesa
-require('./services/mtt-tournaments').init(io);
+const mtt = require('./services/mtt-tournaments');
+mtt.init(io);
+
+// 🔥 P0-4: al arrancar, reembolsar inscripciones de torneos que quedaron
+// huérfanas por el reinicio (el estado de torneos vive en memoria).
+mtt.recoverOrphanRegistrations().catch(err => console.error('[MTT] Recuperación inicial falló:', err));
 
 require('./sockets/poker')(io);
 
-// Limpieza de sesiones expiradas cada hora
+// Limpieza de sesiones expiradas cada hora (UTC para alinear con la BD)
 setInterval(async () => {
     try {
-        const [result] = await pool.query('DELETE FROM active_sessions WHERE expires_at < NOW()');
+        const [result] = await pool.query('DELETE FROM active_sessions WHERE expires_at < UTC_TIMESTAMP()');
         if (result.affectedRows > 0) {
             console.log(`[sessions] Limpiadas ${result.affectedRows} sesiones expiradas`);
         }

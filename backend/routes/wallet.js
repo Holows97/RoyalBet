@@ -5,12 +5,14 @@ const pool = require('../db');
 const { verifyToken } = require('../middlewares/auth');
 const { enviarCodigoRetiro, enviarCodigoTransferencia } = require('../utils/email');
 const { verifyPin, hashPin } = require('../utils/pin');
+// 🔥 SEGURIDAD (P1-1 / P1-2): códigos criptográficos + límite de intentos
+const { generateCode, recordCodeFailure, clearCodeFailures } = require('../utils/codes');
 // ===========================================================
 // VALIDADOR
 // ===========================================================
 const {
   validateDeposit, validateWithdraw, validateWithdrawVerify,
-  validateTransferLegacy, validateTransferRequest, validateTransferVerify,
+  validateTransferRequest, validateTransferVerify,
 } = require('../middlewares/validators');
 
 router.get('/wallet', verifyToken, async (req, res) => {
@@ -18,13 +20,25 @@ router.get('/wallet', verifyToken, async (req, res) => {
     res.json({ balance_ntx: wallets[0]?.balance_ntx || 0 });
 });
 
+// 🔥 SEGURIDAD (P0-3): instrucciones de depósito SIN datos bancarios completos.
+// Antes devolvía la fila entera de bank_accounts del superadmin (número de
+// tarjeta, teléfono, titular) a CUALQUIER usuario autenticado. Ahora solo
+// banco + titular + tarjeta y teléfono enmascarados.
 router.get('/wallet/admin-details', verifyToken, async (req, res) => {
     try {
         const [rows] = await pool.query(
-            'SELECT b.* FROM bank_accounts b JOIN users u ON b.user_id = u.id WHERE u.role = "superadmin" LIMIT 1'
+            'SELECT b.bank_name, b.holder_name, b.card_number, b.phone FROM bank_accounts b JOIN users u ON b.user_id = u.id WHERE u.role = "superadmin" LIMIT 1'
         );
         if (rows.length === 0) return res.status(404).json({ error: 'El admin no ha configurado sus datos aun' });
-        res.json(rows[0]);
+        const row = rows[0];
+        const card = String(row.card_number || '');
+        const phone = String(row.phone || '');
+        res.json({
+            bank_name: row.bank_name,
+            holder_name: row.holder_name,
+            card_number: card.length > 4 ? `**** ${card.slice(-4)}` : '****',
+            phone: phone.length > 4 ? `****${phone.slice(-4)}` : '****',
+        });
     } catch (error) {
         res.status(500).json({ error: 'Error al obtener datos del admin' });
     }
@@ -50,8 +64,8 @@ router.post('/wallet/deposit', verifyToken, validateDeposit, async (req, res) =>
     }
 });
 
-// ?? PASO 1 del retiro: valida PIN + saldo, genera c¨®digo, env¨ªa correo.
-// NO descuenta saldo ni crea la solicitud todav¨ªa.
+// ?? PASO 1 del retiro: valida PIN + saldo, genera código, envía correo.
+// NO descuenta saldo ni crea la solicitud todavía.
 router.post('/wallet/withdraw', verifyToken, validateWithdraw, async (req, res) => {
     const { amount_ntx, card_number, holder_name, bank_name, pin } = req.body;
     const userId = req.user.id;
@@ -83,18 +97,19 @@ router.post('/wallet/withdraw', verifyToken, validateWithdraw, async (req, res) 
             return res.status(400).json({ error: 'Saldo insuficiente' });
         }
 
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
+        const code = generateCode();
         const expiresAt = new Date();
         expiresAt.setMinutes(expiresAt.getMinutes() + 15);
 
-        // Borrar c¨®digos viejos y guardar el nuevo con TODO el payload en la DB
+        // Borrar códigos viejos y guardar el nuevo con TODO el payload en la DB
         await pool.query('DELETE FROM withdraw_verification_codes WHERE user_id = ?', [userId]);
         await pool.query(
-            `INSERT INTO withdraw_verification_codes 
-                (user_id, code, amount_ntx, card_number, holder_name, bank_name, expires_at) 
+            `INSERT INTO withdraw_verification_codes
+                (user_id, code, amount_ntx, card_number, holder_name, bank_name, expires_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [userId, code, amount, card_number, holder_name, bank_name, expiresAt]
         );
+        clearCodeFailures('withdraw', userId);
 
         const enviado = await enviarCodigoRetiro(userEmail, code, amount, bank_name);
         if (!enviado) {
@@ -106,7 +121,7 @@ router.post('/wallet/withdraw', verifyToken, validateWithdraw, async (req, res) 
         res.json({
             requires_verification: true,
             email: maskedEmail,
-            message: `Hemos enviado un c¨®digo de verificaci¨®n a ${maskedEmail}. Ingr¨¦salo para completar el retiro de ${amount} NTX.`
+            message: `Hemos enviado un código de verificación a ${maskedEmail}. Ingrésalo para completar el retiro de ${amount} NTX.`
         });
     } catch (error) {
         console.error("ERROR withdraw step 1:", error);
@@ -114,32 +129,40 @@ router.post('/wallet/withdraw', verifyToken, validateWithdraw, async (req, res) 
     }
 });
 
-// ?? PASO 2 del retiro: valida c¨®digo, descuenta saldo, crea la solicitud.
+// ?? PASO 2 del retiro: valida código, descuenta saldo, crea la solicitud.
 // Usa los datos guardados en la DB (no los que manda el cliente).
 router.post('/wallet/withdraw/verify', verifyToken, validateWithdrawVerify, async (req, res) => {
     const { code } = req.body;
     const userId = req.user.id;
 
-    if (!code || code.length !== 6) return res.status(400).json({ error: 'C¨®digo inv¨¢lido' });
+    if (!code || code.length !== 6) return res.status(400).json({ error: 'Código inválido' });
 
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
 
+        // 🔥 P1-7: UTC_TIMESTAMP() (antes NOW(): con la BD en otra zona horaria
+        // los códigos expiraban de forma errática)
         const [codes] = await connection.query(
-            "SELECT * FROM withdraw_verification_codes WHERE user_id = ? AND code = ? AND expires_at > NOW() FOR UPDATE",
+            "SELECT * FROM withdraw_verification_codes WHERE user_id = ? AND code = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE",
             [userId, code]
         );
 
         if (codes.length === 0) {
             await connection.rollback();
-            return res.status(400).json({ error: 'C¨®digo incorrecto o expirado. Solicita uno nuevo.' });
+            // 🔥 P1-2: al 3er intento fallido se borra el código de la BD
+            if (recordCodeFailure('withdraw', userId)) {
+                await pool.query('DELETE FROM withdraw_verification_codes WHERE user_id = ?', [userId]);
+                clearCodeFailures('withdraw', userId);
+                return res.status(400).json({ error: 'Código bloqueado tras 3 intentos fallidos. Solicita uno nuevo.' });
+            }
+            return res.status(400).json({ error: 'Código incorrecto o expirado. Solicita uno nuevo.' });
         }
 
         const record = codes[0];
         const amount = Number(record.amount_ntx);
 
-        // Re-verificar saldo (por si cambi¨® entre el paso 1 y el paso 2)
+        // Re-verificar saldo (por si cambió entre el paso 1 y el paso 2)
         const [wallet] = await connection.query("SELECT balance_ntx FROM wallets WHERE user_id = ? FOR UPDATE", [userId]);
         if (!wallet[0] || wallet[0].balance_ntx < amount) {
             await connection.query('DELETE FROM withdraw_verification_codes WHERE user_id = ?', [userId]);
@@ -154,6 +177,7 @@ router.post('/wallet/withdraw/verify', verifyToken, validateWithdrawVerify, asyn
         await connection.query('DELETE FROM withdraw_verification_codes WHERE user_id = ?', [userId]);
 
         await connection.commit();
+        clearCodeFailures('withdraw', userId);
         res.json({ message: 'Retiro solicitado correctamente. Espera la transferencia.' });
     } catch (error) {
         await connection.rollback();
@@ -164,42 +188,12 @@ router.post('/wallet/withdraw/verify', verifyToken, validateWithdrawVerify, asyn
     }
 });
 
-// ?? FLUJO VIEJO DE TRANSFERENCIA (por username, sin PIN ni correo).
-// Se mantiene por compatibilidad, pero el frontend ya NO lo usa.
-router.post('/wallet/transfer', verifyToken, validateTransferLegacy, async (req, res) => {
-    const { receiverUsername, amount } = req.body;
-    const senderId = req.user.id;
-
-    if (amount <= 0) return res.status(400).json({ error: 'Monto invalido' });
-
-    const connection = await pool.getConnection();
-    try {
-        await connection.beginTransaction();
-
-        const [senderWallet] = await connection.query('SELECT balance_ntx FROM wallets WHERE user_id = ? FOR UPDATE', [senderId]);
-        if (!senderWallet[0] || senderWallet[0].balance_ntx < amount) throw new Error('Saldo insuficiente');
-
-        const [receiver] = await connection.query('SELECT id FROM users WHERE username = ?', [receiverUsername]);
-        if (receiver.length === 0) throw new Error('Usuario destino no encontrado');
-        const receiverId = receiver[0].id;
-
-        if (senderId === receiverId) throw new Error('No puedes transferirte a ti mismo');
-
-        await connection.query('UPDATE wallets SET balance_ntx = balance_ntx - ? WHERE user_id = ?', [amount, senderId]);
-        await connection.query('UPDATE wallets SET balance_ntx = balance_ntx + ? WHERE user_id = ?', [amount, receiverId]);
-
-        await connection.commit();
-        res.json({ message: 'Transferencia exitosa' });
-    } catch (error) {
-        await connection.rollback();
-        res.status(400).json({ error: error.message });
-    } finally {
-        connection.release();
-    }
-});
-
+// 🔥 P0-2: el flujo viejo de transferencia (por username, sin PIN ni correo)
+// fue ELIMINADO. Era un canal abierto que saltaba el PIN y la verificación
+// por correo del flujo nuevo. El único canal es /wallet/transfer/request
+// + /wallet/transfer/verify (PIN + código por correo).
 // ==========================================
-// ?? NUEVO FLUJO DE TRANSFERENCIA CON VALIDACI¨®N DE 24 HORAS
+// ?? NUEVO FLUJO DE TRANSFERENCIA CON VALIDACIÓN DE 24 HORAS
 // ==========================================
 
 router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, async (req, res) => {
@@ -209,7 +203,7 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
 
     // --- Validaciones de entrada ---
     if (!receiverUniqueId) return res.status(400).json({ error: 'Debes especificar el ID del destinatario.' });
-    if (!Number.isFinite(amountNum) || amountNum <= 0) return res.status(400).json({ error: 'Monto inv¨¢lido.' });
+    if (!Number.isFinite(amountNum) || amountNum <= 0) return res.status(400).json({ error: 'Monto inválido.' });
     if (!pin) return res.status(400).json({ error: 'Debes ingresar tu PIN de pago.' });
 
     try {
@@ -234,7 +228,7 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
         }
         if (!senderEmail) return res.status(400).json({ error: 'Necesitas un correo registrado para verificar la transferencia. Actualiza tu perfil.' });
 
-        // ?? VALIDACI¨®N DE 24 HORAS
+        // ?? VALIDACIÓN DE 24 HORAS
         const now = new Date();
         const restrictMs = 24 * 60 * 60 * 1000; // 24 horas en milisegundos
 
@@ -250,9 +244,9 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
                 return res.status(403).json({ error: 'Transferencias bloqueadas por 24h tras cambio de Correo.' });
             }
         }
-        // FIN DE VALIDACI¨®N 24H
+        // FIN DE VALIDACIÓN 24H
 
-        // --- Buscar al receptor por ID ¨²nico (sin el @) ---
+        // --- Buscar al receptor por ID único (sin el @) ---
         const cleanReceiverId = String(receiverUniqueId).replace('@', '').trim();
         const [receivers] = await pool.query(
             'SELECT id, username FROM users WHERE unique_id = ?',
@@ -276,21 +270,22 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
             return res.status(400).json({ error: 'Saldo insuficiente para esta transferencia.' });
         }
 
-        // --- Generar c¨®digo de 6 d¨ªgitos y guardarlo en DB (15 min de vida) ---
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
+        // --- Generar código de 6 dígitos y guardarlo en DB (15 min de vida) ---
+        const code = generateCode();
         const expiresAt = new Date();
         expiresAt.setMinutes(expiresAt.getMinutes() + 15);
 
-        // Borrar c¨®digos viejos del mismo usuario y guardar el nuevo
+        // Borrar códigos viejos del mismo usuario y guardar el nuevo
         await pool.query('DELETE FROM transfer_verification_codes WHERE user_id = ?', [senderId]);
         await pool.query(
-            `INSERT INTO transfer_verification_codes 
-                (user_id, code, amount_ntx, receiver_id, expires_at) 
+            `INSERT INTO transfer_verification_codes
+                (user_id, code, amount_ntx, receiver_id, expires_at)
              VALUES (?, ?, ?, ?, ?)`,
             [senderId, code, amountNum, receiver.id, expiresAt]
         );
+        clearCodeFailures('transfer', senderId);
 
-        // --- Enviar correo (funci¨®n espec¨ªfica para transferencias) ---
+        // --- Enviar correo (función específica para transferencias) ---
         const enviado = await enviarCodigoTransferencia(senderEmail, code, amountNum, receiver.username);
         if (!enviado) {
             await pool.query('DELETE FROM transfer_verification_codes WHERE user_id = ? AND code = ?', [senderId, code]);
@@ -301,7 +296,7 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
         res.json({
             requires_verification: true,
             email: maskedEmail,
-            message: `Hemos enviado un c¨®digo de verificaci¨®n a ${maskedEmail}. Ingr¨¦salo para confirmar la transferencia de ${amountNum} NTX a ${receiver.username}.`
+            message: `Hemos enviado un código de verificación a ${maskedEmail}. Ingrésalo para confirmar la transferencia de ${amountNum} NTX a ${receiver.username}.`
         });
     } catch (error) {
         console.error("ERROR transfer/request:", error);
@@ -309,28 +304,35 @@ router.post('/wallet/transfer/request', verifyToken, validateTransferRequest, as
     }
 });
 
-// ?? PASO 3 del nuevo flujo: valida c¨®digo, ejecuta la transferencia at¨®micamente.
+// ?? PASO 3 del nuevo flujo: valida código, ejecuta la transferencia atómicamente.
 router.post('/wallet/transfer/verify', verifyToken, validateTransferVerify, async (req, res) => {
     const { receiverUniqueId, amount, code } = req.body;
     const senderId = req.user.id;
     const amountNum = Number(amount);
 
-    if (!code || code.length !== 6) return res.status(400).json({ error: 'El c¨®digo debe tener 6 d¨ªgitos.' });
-    if (!Number.isFinite(amountNum) || amountNum <= 0) return res.status(400).json({ error: 'Monto inv¨¢lido.' });
+    if (!code || code.length !== 6) return res.status(400).json({ error: 'El código debe tener 6 dígitos.' });
+    if (!Number.isFinite(amountNum) || amountNum <= 0) return res.status(400).json({ error: 'Monto inválido.' });
     if (!receiverUniqueId) return res.status(400).json({ error: 'Falta el ID del destinatario.' });
 
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
 
-        // --- 1. Validar c¨®digo ---
+        // --- 1. Validar código ---
+        // 🔥 P1-7: UTC_TIMESTAMP() para alinear con la BD en UTC
         const [codes] = await connection.query(
-            "SELECT * FROM transfer_verification_codes WHERE user_id = ? AND code = ? AND expires_at > NOW() FOR UPDATE",
+            "SELECT * FROM transfer_verification_codes WHERE user_id = ? AND code = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE",
             [senderId, code]
         );
         if (codes.length === 0) {
             await connection.rollback();
-            return res.status(400).json({ error: 'C¨®digo incorrecto o expirado. Solicita uno nuevo.' });
+            // 🔥 P1-2: al 3er intento fallido se borra el código de la BD
+            if (recordCodeFailure('transfer', senderId)) {
+                await pool.query('DELETE FROM transfer_verification_codes WHERE user_id = ?', [senderId]);
+                clearCodeFailures('transfer', senderId);
+                return res.status(400).json({ error: 'Código bloqueado tras 3 intentos fallidos. Solicita uno nuevo.' });
+            }
+            return res.status(400).json({ error: 'Código incorrecto o expirado. Solicita uno nuevo.' });
         }
         const record = codes[0];
 
@@ -369,7 +371,7 @@ router.post('/wallet/transfer/verify', verifyToken, validateTransferVerify, asyn
             throw new Error('Saldo insuficiente.');
         }
 
-        // --- 5. Ejecutar la transferencia (at¨®mica) ---
+        // --- 5. Ejecutar la transferencia (atómica) ---
         await connection.query(
             "UPDATE wallets SET balance_ntx = balance_ntx - ? WHERE user_id = ?",
             [amountNum, senderId]
@@ -389,12 +391,13 @@ router.post('/wallet/transfer/verify', verifyToken, validateTransferVerify, asyn
             console.warn('[transfer/verify] No se pudo insertar en tabla transfers:', errInsert.message);
         }
 
-        // --- 7. Borrar el c¨®digo usado ---
+        // --- 7. Borrar el código usado ---
         await connection.query('DELETE FROM transfer_verification_codes WHERE user_id = ?', [senderId]);
 
         await connection.commit();
+        clearCodeFailures('transfer', senderId);
         res.json({
-            message: 'Transferencia realizada con ¨¦xito.',
+            message: 'Transferencia realizada con éxito.',
             receiver: receiver.username,
             amount: amountNum
         });
@@ -408,7 +411,7 @@ router.post('/wallet/transfer/verify', verifyToken, validateTransferVerify, asyn
 });
 
 // ==========================================
-// HISTORIAL (dep¨®sitos + retiros + transferencias enviadas/recibidas)
+// HISTORIAL (depósitos + retiros + transferencias enviadas/recibidas)
 // ==========================================
 router.get('/wallet/history', verifyToken, async (req, res) => {
     try {
@@ -473,8 +476,9 @@ router.get('/wallet/system-status', async (req, res) => {
             inversiones_activas: settings.inversiones_activas !== false
         });
     } catch (error) {
+        // 🔥 P2-8: no filtrar detalles internos (mensaje/código de MySQL) al cliente
         console.error("ERROR system-status:", error.message, "| code:", error.code);
-        res.status(500).json({ error: 'Error al obtener estado', detail: error.message, code: error.code });
+        res.status(500).json({ error: 'Error al obtener estado' });
     }
 });
 

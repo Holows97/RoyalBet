@@ -433,21 +433,25 @@ function App() {
     e.preventDefault();
     const res = await fetch(`${API_URL}/api/user/password`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ oldPassword, newPassword }) });
     const data = await res.json();
-    if (res.ok) { 
-      showToast('Contrasena cambiada correctamente', 'success'); 
-      setShowPasswordForm(false); 
-      setOldPassword(''); 
-      setNewPassword(''); 
+    if (res.ok) {
+      showToast('Contrasena cambiada correctamente. Inicia sesion de nuevo.', 'success');
+      setOldPassword('');
+      setNewPassword('');
+      // 🔥 P1-8: el backend invalida la sesión al cambiar la contraseña →
+      // cerrar sesión aquí también para volver al login limpio.
+      handleLogout();
       return true;
-    } else { 
-      showToast(data.error, 'error'); 
+    } else {
+      showToast(data.error, 'error');
       return false;
     }
   };
 
-  const handleSavePin = async (e) => {
+  const handleSavePin = async (e, oldPin) => {
     e.preventDefault();
-    const res = await fetch(`${API_URL}/api/user/paypin`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ pin: newPin }) });
+    // 🔥 P1-11: si el usuario ya tiene PIN, el backend exige el PIN actual
+    // para fijar uno nuevo (se envía como oldPin).
+    const res = await fetch(`${API_URL}/api/user/paypin`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ pin: newPin, oldPin: oldPin || undefined }) });
     const data = await res.json();
     if (res.ok) { 
       setHasPin(true); 

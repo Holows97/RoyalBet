@@ -372,3 +372,54 @@ INSERT IGNORE INTO wallet_settings (setting_key, setting_value) VALUES
     ('rake_percent', '5'),
     ('referral_rake_share', '25'),
     ('tournament_commission', '10');
+
+-- ============================================================
+-- 🔥 NUEVO (fix de esquema): tablas que usaba el código pero que
+-- NO existían en este init_db.sql (tienda y fichas de club).
+-- En una instalación fresca fallaban shop.js y clubs.js.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS shop_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    item_type VARCHAR(20) NOT NULL,          -- 'emote' | 'card_style'
+    name VARCHAR(60) NOT NULL,
+    value VARCHAR(60) NOT NULL,
+    price_ntx DECIMAL(18,2) NOT NULL DEFAULT 0,
+    sort_order INT NOT NULL DEFAULT 0,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    INDEX idx_shop_type (item_type, sort_order)
+);
+
+CREATE TABLE IF NOT EXISTS user_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    item_id INT NOT NULL,
+    acquired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_user_item (user_id, item_id),
+    INDEX idx_ui_user (user_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INT NOT NULL PRIMARY KEY,
+    equipped_card_style INT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS club_chip_tx (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    club_id INT NOT NULL,
+    actor_id INT NOT NULL,
+    target_user_id INT NOT NULL,
+    type VARCHAR(20) NOT NULL,               -- 'grant' | 'deposit' | 'withdraw' | 'purchase'
+    amount DECIMAL(18,2) NOT NULL DEFAULT 0,
+    club_balance_after DECIMAL(18,2) NOT NULL DEFAULT 0,
+    member_balance_after DECIMAL(18,2) NOT NULL DEFAULT 0,
+    note VARCHAR(160) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_cct_club (club_id, created_at)
+);
+
+-- Semilla mínima del catálogo: el estilo Clásico es gratis y obligatorio
+-- (shop.purchaseItem lo trata como "ya incorporado"). El resto del catálogo
+-- se agrega por SQL/panel según lo que decida el equipo.
+INSERT IGNORE INTO shop_items (id, item_type, name, value, price_ntx, sort_order, active) VALUES
+    (1, 'card_style', 'Clásico', 'classic', 0, 0, 1);

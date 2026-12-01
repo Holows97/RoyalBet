@@ -23,7 +23,7 @@ const {
 const { verifyToken, requireAdmin, requireSuperAdmin } = require('../middlewares/auth');
 
 // ?? FIX: solo aplica auth a rutas que empiecen con /admin,
-// as¨ª no bloquea /futures-games, /tables/casual, etc. de otros routers.
+// así no bloquea /futures-games, /tables/casual, etc. de otros routers.
 router.use('/admin', verifyToken, requireAdmin);
 
 router.get('/admin/pending', async (req, res) => {
@@ -142,7 +142,7 @@ router.get('/admin/audit-log', async (req, res) => {
     }
 });
 
-// ?? MODIFICADO: L¨®gica del Bono de Inversi¨®n integrada
+// ?? MODIFICADO: Lógica del Bono de Inversión integrada
 router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
     const { request_id } = req.body;
     const adminId = req.user.id;
@@ -160,12 +160,12 @@ router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
         const amount = Number(reqData[0].amount_cup);
         const userId = reqData[0].user_id;
 
-        // ?? L¨®GICA DEL BONO DE INVERSI¨®N
+        // ?? LóGICA DEL BONO DE INVERSIÓN
         let bonoAplicado = 0;
         let totalAcreditado = amount;
 
         const [settingsRows] = await connection.query(
-            "SELECT setting_key, setting_value FROM wallet_settings WHERE setting_key IN ('bonus_porcentaje', 'bonus_limite_total', 'bonus_usado')"
+            "SELECT setting_key, setting_value FROM wallet_settings WHERE setting_key IN ('bonus_porcentaje', 'bonus_limite_total', 'bonus_usado') FOR UPDATE"
         );
         const settings = {};
         settingsRows.forEach(r => settings[r.setting_key] = Number(r.setting_value));
@@ -187,13 +187,13 @@ router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
 
             let nuevoBonusUsado = bonusUsado + bonoAplicado;
 
-            // Guardar en la base de datos cu¨¢nto se ha usado
+            // Guardar en la base de datos cuánto se ha usado
             await connection.query(`
                 INSERT INTO wallet_settings (setting_key, setting_value) VALUES ('bonus_usado', ?)
                 ON DUPLICATE KEY UPDATE setting_value = ?
             `, [nuevoBonusUsado, nuevoBonusUsado]);
 
-            // Si la bolsa se agot¨®, apagar el bono
+            // Si la bolsa se agotó, apagar el bono
             if (nuevoBonusUsado >= bonusLimite) {
                 await connection.query(`
                     INSERT INTO wallet_settings (setting_key, setting_value) VALUES ('bonus_porcentaje', 0)
@@ -202,7 +202,7 @@ router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
             }
         }
 
-        // Sumar al jugador el dep¨®sito + su bono
+        // Sumar al jugador el depósito + su bono
         await connection.query("UPDATE wallets SET balance_ntx = balance_ntx + ? WHERE user_id = ?", [totalAcreditado, userId]);
         
         // Las reservas y el balance del admin se actualizan con el monto real depositado (amount)
@@ -217,14 +217,14 @@ router.post('/admin/deposits/approve', validateRequestId, async (req, res) => {
 
         await connection.commit();
 
-        // Notificaci¨®n interna al jugador
+        // Notificación interna al jugador
         const msjNotificacion = bonoAplicado > 0 
-            ? `Tu dep¨®sito de ${amount} CUP ha sido aprobado. Se acreditaron ${totalAcreditado} NTX a tu billetera (Incluye un Bono de Inversi¨®n de ${bonoAplicado} NTX).`
-            : `Tu dep¨®sito de ${amount} CUP ha sido aprobado. Se acreditaron ${amount} NTX a tu billetera.`;
+            ? `Tu depósito de ${amount} CUP ha sido aprobado. Se acreditaron ${totalAcreditado} NTX a tu billetera (Incluye un Bono de Inversión de ${bonoAplicado} NTX).`
+            : `Tu depósito de ${amount} CUP ha sido aprobado. Se acreditaron ${amount} NTX a tu billetera.`;
 
         await crearNotificacion(
             userId,
-            'Dep¨®sito aprobado',
+            'Depósito aprobado',
             msjNotificacion,
             'deposit_approved',
             { amount, bonoAplicado, request_id }
@@ -281,7 +281,7 @@ router.post('/admin/withdrawals/approve', validateRequestId, async (req, res) =>
         await crearNotificacion(
             userId,
             'Retiro completado',
-            `Tu retiro de ${amount} NTX ha sido procesado y aprobado. El dinero ser¨¢ transferido a tu cuenta bancaria.`,
+            `Tu retiro de ${amount} NTX ha sido procesado y aprobado. El dinero será transferido a tu cuenta bancaria.`,
             'withdraw_approved',
             { amount, request_id }
         );
@@ -355,7 +355,7 @@ router.post('/admin/withdrawals/reject', validateRequestId, async (req, res) => 
     }
 });
 
-// ?? MODIFICADO: Ahora devuelve tambi¨¦n los datos del bono
+// ?? MODIFICADO: Ahora devuelve también los datos del bono
 router.get('/admin/settings', async (req, res) => {
     try {
         const [rows] = await pool.query("SELECT setting_key, setting_value FROM wallet_settings");
@@ -374,7 +374,7 @@ router.get('/admin/settings', async (req, res) => {
     }
 });
 
-// ?? MODIFICADO: Ahora tambi¨¦n guarda los n¨²meros del bono
+// ?? MODIFICADO: Ahora también guarda los números del bono
 router.post('/admin/settings/toggle', requireSuperAdmin, validateAdminSettingsToggle, async (req, res) => {
     const { setting, value } = req.body;
     
@@ -383,7 +383,7 @@ router.post('/admin/settings/toggle', requireSuperAdmin, validateAdminSettingsTo
     }
     
     try {
-        // Si es un switch (on/off), guardamos 1 o 0. Si es n¨²mero, lo guardamos tal cual.
+        // Si es un switch (on/off), guardamos 1 o 0. Si es número, lo guardamos tal cual.
         let valToSave = value;
         if (setting === 'retiros_activos' || setting === 'inversiones_activas') {
             valToSave = value ? 1 : 0;
@@ -447,7 +447,7 @@ router.post('/admin/bank/fund', requireSuperAdmin, validateFundAdmin, async (req
     const superAdminId = req.user.id;
 
     if (!admin_id || !amount || Number(amount) <= 0) {
-        return res.status(400).json({ error: 'Admin y monto v¨¢lido son obligatorios' });
+        return res.status(400).json({ error: 'Admin y monto válido son obligatorios' });
     }
 
     const fundAmount = Number(amount);
@@ -473,7 +473,7 @@ router.post('/admin/bank/fund', requireSuperAdmin, validateFundAdmin, async (req
         await crearNotificacion(
             admin_id,
             'Fondo agregado',
-            `El superadmin te agreg¨® ${fundAmount} NTX de fondo a tu cuenta.`,
+            `El superadmin te agregó ${fundAmount} NTX de fondo a tu cuenta.`,
             'info',
             { amount: fundAmount, by: superAdminId }
         );
@@ -605,28 +605,42 @@ router.get('/admin/funds', async (req, res) => {
     }
 });
 
+// 🔥 P1-5: el GET NO devuelve discord_client_secret (viajaba al navegador).
+// El frontend recibe un booleano 'configured' y el PUT guarda el secreto solo
+// cuando el superadmin lo escribe de nuevo.
 router.get('/admin/server-config', requireSuperAdmin, async (req, res) => {
     try {
         const [rows] = await pool.query('SELECT * FROM server_config WHERE id = 1');
         if (rows.length === 0) {
-            return res.json({ discord_client_id: '', discord_client_secret: '', discord_redirect_uri: '' });
+            return res.json({ discord_client_id: '', discord_redirect_uri: '', secret_configured: false });
         }
-        res.json(rows[0]);
+        const c = rows[0];
+        res.json({
+            discord_client_id: c.discord_client_id,
+            discord_redirect_uri: c.discord_redirect_uri,
+            secret_configured: !!c.discord_client_secret,
+        });
     } catch (error) {
         console.error("Error al obtener config:", error);
         res.status(500).json({ error: 'Error al obtener la configuracion' });
     }
 });
 
+// 🔥 P1-5 (cont.): PUT acepta secret vacío/omitido = mantener el actual
 router.put('/admin/server-config', requireSuperAdmin, validateServerConfig, async (req, res) => {
     const { discord_client_id, discord_client_secret, discord_redirect_uri } = req.body;
     try {
+        let finalSecret = discord_client_secret;
+        if (!finalSecret) {
+            const [rows] = await pool.query('SELECT discord_client_secret FROM server_config WHERE id = 1');
+            finalSecret = rows[0]?.discord_client_secret || null;
+        }
         await pool.query(
             `INSERT INTO server_config (id, discord_client_id, discord_client_secret, discord_redirect_uri)
              VALUES (1, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
              discord_client_id=?, discord_client_secret=?, discord_redirect_uri=?`,
-            [discord_client_id, discord_client_secret, discord_redirect_uri, discord_client_id, discord_client_secret, discord_redirect_uri]
+            [discord_client_id, finalSecret, discord_redirect_uri, discord_client_id, finalSecret, discord_redirect_uri]
         );
         res.json({ message: 'Configuracion guardada correctamente' });
     } catch (error) {
@@ -635,28 +649,44 @@ router.put('/admin/server-config', requireSuperAdmin, validateServerConfig, asyn
     }
 });
 
+// 🔥 P1-5: el GET NO devuelve smtp_pass (viajaba al navegador del superadmin).
 router.get('/admin/smtp-config', requireSuperAdmin, async (req, res) => {
     try {
         const [rows] = await pool.query('SELECT * FROM smtp_config WHERE id = 1');
         if (rows.length === 0) {
-            return res.json({ smtp_host: '', smtp_port: 587, smtp_user: '', smtp_pass: '', smtp_from_email: '', smtp_from_name: 'RoyalBET', smtp_secure: 0 });
+            return res.json({ smtp_host: '', smtp_port: 587, smtp_user: '', smtp_from_email: '', smtp_from_name: 'RoyalBET', smtp_secure: 0, pass_configured: false });
         }
-        res.json(rows[0]);
+        const c = rows[0];
+        res.json({
+            smtp_host: c.smtp_host,
+            smtp_port: c.smtp_port,
+            smtp_user: c.smtp_user,
+            smtp_from_email: c.smtp_from_email,
+            smtp_from_name: c.smtp_from_name,
+            smtp_secure: c.smtp_secure,
+            pass_configured: !!c.smtp_pass,
+        });
     } catch (error) {
         console.error("Error al obtener SMTP config:", error);
         res.status(500).json({ error: 'Error al obtener la configuracion SMTP' });
     }
 });
 
+// 🔥 P1-5 (cont.): PUT acepta pass vacío/omitido = mantener la actual
 router.put('/admin/smtp-config', requireSuperAdmin, validateSmtpConfig, async (req, res) => {
     const { smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_email, smtp_from_name, smtp_secure } = req.body;
     try {
+        let finalPass = smtp_pass;
+        if (!finalPass) {
+            const [rows] = await pool.query('SELECT smtp_pass FROM smtp_config WHERE id = 1');
+            finalPass = rows[0]?.smtp_pass || null;
+        }
         await pool.query(
             `INSERT INTO smtp_config (id, smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_email, smtp_from_name, smtp_secure)
              VALUES (1, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE smtp_host=?, smtp_port=?, smtp_user=?, smtp_pass=?, smtp_from_email=?, smtp_from_name=?, smtp_secure=?`,
-            [smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_email, smtp_from_name, smtp_secure ? 1 : 0,
-             smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from_email, smtp_from_name, smtp_secure ? 1 : 0]
+            [smtp_host, smtp_port, smtp_user, finalPass, smtp_from_email, smtp_from_name, smtp_secure ? 1 : 0,
+             smtp_host, smtp_port, smtp_user, finalPass, smtp_from_email, smtp_from_name, smtp_secure ? 1 : 0]
         );
         res.json({ message: 'Configuracion SMTP guardada correctamente' });
     } catch (error) {
@@ -690,7 +720,7 @@ router.post('/admin/smtp-test', requireSuperAdmin, validateSmtpTest, async (req,
             to: test_email,
             subject: 'Prueba de Servidor de Correos - RoyalBET',
             text: 'Este es un mensaje de prueba. Si recibes este correo, tu configuracion SMTP es correcta.',
-            html: '<h3>?Hola!</h3><p>Este es un correo de prueba enviado desde <b>RoyalBET</b>.</p><p>Si est¨¢s viendo esto, tu configuraci¨®n SMTP est¨¢ funcionando perfectamente.</p>'
+            html: '<h3>?Hola!</h3><p>Este es un correo de prueba enviado desde <b>RoyalBET</b>.</p><p>Si estás viendo esto, tu configuración SMTP está funcionando perfectamente.</p>'
         });
 
         res.json({ message: 'Correo de prueba enviado exitosamente. Revisa tu bandeja de entrada.' });
@@ -707,10 +737,10 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
     const { title, message, sendToWeb, sendToEmail } = req.body;
 
     if (!title || !message) {
-        return res.status(400).json({ error: 'El t¨ªtulo y el mensaje son obligatorios' });
+        return res.status(400).json({ error: 'El título y el mensaje son obligatorios' });
     }
     if (!sendToWeb && !sendToEmail) {
-        return res.status(400).json({ error: 'Debes seleccionar al menos un m¨¦todo de env¨ªo' });
+        return res.status(400).json({ error: 'Debes seleccionar al menos un método de envío' });
     }
 
     try {
@@ -720,7 +750,7 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
             return res.status(400).json({ error: 'No hay usuarios registrados en el sistema' });
         }
 
-        // 2. Enviar al Buz¨®n Web (usando tu funci¨®n crearNotificacion)
+        // 2. Enviar al Buzón Web (usando tu función crearNotificacion)
         if (sendToWeb) {
             for (const user of users) {
                 await crearNotificacion(
@@ -733,13 +763,13 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
             }
         }
 
-        // 3. Enviar por Correo Electr¨®nico
+        // 3. Enviar por Correo Electrónico
         if (sendToEmail) {
             const [smtpRows] = await pool.query('SELECT * FROM smtp_config WHERE id = 1');
             const smtpConfig = smtpRows[0];
 
             if (!smtpConfig || !smtpConfig.smtp_host) {
-                return res.status(400).json({ error: 'Configuraci¨®n SMTP no encontrada. No se pudieron enviar los correos.' });
+                return res.status(400).json({ error: 'Configuración SMTP no encontrada. No se pudieron enviar los correos.' });
             }
 
             const transporter = nodemailer.createTransport({
@@ -750,8 +780,15 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
                 tls: { rejectUnauthorized: false }
             });
 
-            // Enviamos los correos en segundo plano para no bloquear la petici¨®n HTTP
+            // Enviamos los correos en segundo plano para no bloquear la petición HTTP
             (async () => {
+                // 🔥 P2-10: escapar entidades HTML (antes el título/mensaje del
+                // anuncio se interpolaban crudos en el HTML del correo)
+                const escapeHtml = (s) => String(s)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+                const safeTitle = escapeHtml(title);
+                const safeMessage = escapeHtml(message).replace(/\n/g, '<br>');
                 for (const user of users) {
                     if (user.email) {
                         try {
@@ -762,10 +799,10 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
                                 text: message,
                                 html: `
                                     <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f9f9f9; color: #333;">
-                                        <h2 style="color: #00e676;">${title}</h2>
-                                        <p style="font-size: 16px; line-height: 1.5;">${message.replace(/\n/g, '<br>')}</p>
+                                        <h2 style="color: #00e676;">${safeTitle}</h2>
+                                        <p style="font-size: 16px; line-height: 1.5;">${safeMessage}</p>
                                         <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;">
-                                        <p style="color: #888; font-size: 12px;">Este es un mensaje autom¨¢tico de RoyalBET. Por favor no respondas a este correo.</p>
+                                        <p style="color: #888; font-size: 12px;">Este es un mensaje automático de RoyalBET. Por favor no respondas a este correo.</p>
                                     </div>
                                 `
                             });
@@ -786,7 +823,7 @@ router.post('/admin/announcements', requireSuperAdmin, validateAnnouncement, asy
 });
 
 // ==========================================
-// ?? NUEVAS RUTAS PARA GESTI¨®N DE JUGADORES
+// ?? NUEVAS RUTAS PARA GESTIÓN DE JUGADORES
 // ==========================================
 
 router.get('/admin/users', async (req, res) => {
@@ -822,9 +859,16 @@ router.post('/admin/users/:id/toggle-block', validateIdParam, async (req, res) =
         const newStatus = users[0].is_blocked === 1 ? 0 : 1;
         await pool.query("UPDATE users SET is_blocked = ? WHERE id = ?", [newStatus, userId]);
 
-        res.json({ 
-            message: newStatus === 1 ? 'Jugador bloqueado correctamente' : 'Jugador desbloqueado correctamente', 
-            is_blocked: newStatus 
+        // 🔥 P1-8: al BLOQUEAR se corta la sesión activa (verifyToken también
+        // comprueba is_blocked, pero así el token deja de existir de inmediato)
+        const { invalidateSession } = require('../middlewares/auth');
+        if (newStatus === 1) {
+            try { await invalidateSession(userId); } catch (e) { console.error('Error invalidando sesión:', e.message); }
+        }
+
+        res.json({
+            message: newStatus === 1 ? 'Jugador bloqueado correctamente' : 'Jugador desbloqueado correctamente',
+            is_blocked: newStatus
         });
     } catch (error) {
         console.error("Error al cambiar estado del jugador:", error);
@@ -835,7 +879,7 @@ router.post('/admin/users/:id/toggle-block', validateIdParam, async (req, res) =
 router.delete('/admin/users/:id', validateIdParam, async (req, res) => {
     const userId = req.params.id;
     const connection = await pool.getConnection();
-    
+
     try {
         if (Number(userId) === req.user.id) {
             return res.status(400).json({ error: 'No puedes eliminar tu propia cuenta' });
@@ -845,11 +889,41 @@ router.delete('/admin/users/:id', validateIdParam, async (req, res) => {
         if (users.length === 0) return res.status(404).json({ error: 'Usuario no encontrado' });
         if (users[0].role === 'superadmin') return res.status(403).json({ error: 'No puedes eliminar a un superadmin' });
 
+        // 🔥 P2-7: no permitir eliminar a un dueño de club sin gestionar antes su club
+        const [ownedClubs] = await connection.query('SELECT id, name FROM clubs WHERE owner_id = ?', [userId]);
+        if (ownedClubs.length > 0) {
+            return res.status(400).json({ error: `El usuario es dueño del club "${ownedClubs[0].name}". Transfiere o elimina el club primero.` });
+        }
+
         await connection.beginTransaction();
-        
+
+        // 🔥 P1-8: cortar la sesión activa (el token del eliminado deja de funcionar)
+        await connection.query('DELETE FROM active_sessions WHERE user_id = ?', [userId]);
+
+        // 🔥 P2-7: borrado en cascada de TODAS las filas del usuario
+        // (antes solo wallets + users, dejando huérfanos en el resto de tablas)
+        const cascadeTables = [
+            'active_player_tables', 'user_trusted_ips', 'user_verification_codes',
+            'password_reset_codes', 'withdraw_verification_codes', 'transfer_verification_codes',
+            'user_items', 'user_preferences', 'user_notifications',
+            'referral_claims', 'game_history',
+            'poker_buys', 'tournament_registrations', 'deposit_requests',
+            'withdraw_requests', 'bank_accounts', 'club_members',
+        ];
+        for (const table of cascadeTables) {
+            try {
+                await connection.query(`DELETE FROM ${table} WHERE user_id = ?`, [userId]);
+            } catch (tErr) { /* tabla ausente en instalaciones viejas: ignorar */ }
+        }
+        // Tablas con columnas de usuario con otros nombres
+        try { await connection.query('DELETE FROM referral_earnings WHERE referrer_id = ?', [userId]); } catch (e) { /* noop */ }
+        try { await connection.query('DELETE FROM rake_ledger WHERE winner_user_id = ? OR referrer_id = ?', [userId, userId]); } catch (e) { /* noop */ }
+        try { await connection.query('DELETE FROM transfers WHERE sender_id = ? OR receiver_id = ?', [userId, userId]); } catch (e) { /* noop */ }
+        try { await connection.query('DELETE FROM club_chip_tx WHERE actor_id = ? OR target_user_id = ?', [userId, userId]); } catch (e) { /* noop */ }
+
         await connection.query("DELETE FROM wallets WHERE user_id = ?", [userId]);
         await connection.query("DELETE FROM users WHERE id = ?", [userId]);
-        
+
         await connection.commit();
         res.json({ message: 'Cuenta de jugador eliminada permanentemente' });
     } catch (error) {

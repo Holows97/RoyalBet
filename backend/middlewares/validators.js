@@ -212,7 +212,8 @@ const validateSmtpConfig = [
   body('smtp_host').isString().trim().isLength({ min: 1, max: 255 }),
   body('smtp_port').isInt({ min: 1, max: 65535 }),
   body('smtp_user').isString().trim().isLength({ min: 1, max: 255 }),
-  body('smtp_pass').isString().isLength({ min: 1, max: 255 }),
+  // 🔥 P1-5: opcional — vacío significa "mantener la contraseña actual"
+  body('smtp_pass').optional({ values: 'falsy' }).isString().isLength({ max: 255 }),
   body('smtp_from_email')
     .isEmail()
     // ✅ CAMBIO: se eliminó .normalizeEmail() para no alterar el email
