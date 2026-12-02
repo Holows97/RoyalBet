@@ -8,7 +8,17 @@ import { getSoundPrefs, setSoundPref, subscribeSoundPrefs } from './soundPrefs';
 // ============================================================
 const VALUE_MAP = { '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10, 'J': 11, 'Q': 12, 'K': 13, 'A': 14 };
 const parseCard = (card) => { const suit = card.slice(-1); const valueStr = card.slice(0, -1); return { value: VALUE_MAP[valueStr], suit, valueStr }; };
-const evaluate5 = (cards) => {
+// 🔥 REGLAS: evaluate5 con modo 'shortdeck' (Color > Full, Trío > Escalera,
+// escalera baja A-6-5-4-3). Igual que el evaluador del backend (pokerEngine.js).
+const RANK_NAMES = {
+  10: 'Escalera Real', 9: 'Escalera de Color', 8: 'Póker', 7: 'Full House',
+  6: 'Color', 5: 'Escalera', 4: 'Trío', 3: 'Doble Pareja', 2: 'Pareja', 1: 'Carta Alta',
+};
+const RANK_NAMES_SHORTDECK = {
+  10: 'Escalera Real', 9: 'Escalera de Color', 8: 'Póker', 7: 'Color',
+  6: 'Full House', 5: 'Trío', 4: 'Escalera', 3: 'Doble Pareja', 2: 'Pareja', 1: 'Carta Alta',
+};
+const evaluate5 = (cards, mode = 'holdem') => {
   const values = cards.map(c => c.value).sort((a, b) => b - a);
   const suits = cards.map(c => c.suit);
   const isFlush = suits.every(s => s === suits[0]);
@@ -17,19 +27,36 @@ const evaluate5 = (cards) => {
   if (uniqueVals.length === 5) {
     if (uniqueVals[0] - uniqueVals[4] === 4) { isStraight = true; straightHigh = uniqueVals[0]; }
     else if (uniqueVals[0] === 14 && uniqueVals[1] === 5 && uniqueVals[4] === 2) { isStraight = true; straightHigh = 5; }
+    else if (mode === 'shortdeck' && uniqueVals[0] === 14 && uniqueVals[1] === 6 && uniqueVals[4] === 3) { isStraight = true; straightHigh = 6; }
   }
   const counts = {}; values.forEach(v => (counts[v] = (counts[v] || 0) + 1));
   const groups = Object.entries(counts).map(([v, c]) => ({ v: Number(v), c })).sort((a, b) => b.c - a.c || b.v - a.v);
-  if (isFlush && isStraight && straightHigh === 14) return { rank: 10, tiebreak: [14] };
-  if (isFlush && isStraight) return { rank: 9, tiebreak: [straightHigh] };
-  if (groups[0].c === 4) return { rank: 8, tiebreak: [groups[0].v, groups[1].v] };
-  if (groups[0].c === 3 && groups[1].c === 2) return { rank: 7, tiebreak: [groups[0].v, groups[1].v] };
-  if (isFlush) return { rank: 6, tiebreak: values };
-  if (isStraight) return { rank: 5, tiebreak: [straightHigh] };
-  if (groups[0].c === 3) return { rank: 4, tiebreak: [groups[0].v, ...groups.slice(1).map(g => g.v)] };
-  if (groups[0].c === 2 && groups[1].c === 2) return { rank: 3, tiebreak: [groups[0].v, groups[1].v, groups[2].v] };
-  if (groups[0].c === 2) return { rank: 2, tiebreak: [groups[0].v, ...groups.slice(1).map(g => g.v)] };
-  return { rank: 1, tiebreak: values };
+  const names = mode === 'shortdeck' ? RANK_NAMES_SHORTDECK : RANK_NAMES;
+  const mk = (rank, tiebreak) => ({ rank, tiebreak, name: names[rank] });
+  const isRoyal = isFlush && isStraight && straightHigh === 14;
+  const isStraightFlush = isFlush && isStraight;
+  const isQuads = groups[0].c === 4;
+  const isFullHouse = groups[0].c === 3 && groups[1].c === 2;
+  const isTrips = groups[0].c === 3;
+  const isTwoPair = groups[0].c === 2 && groups[1].c === 2;
+  const isPair = groups[0].c === 2;
+  if (isRoyal) return mk(10, [14]);
+  if (isStraightFlush) return mk(9, [straightHigh]);
+  if (isQuads) return mk(8, [groups[0].v, groups[1].v]);
+  if (mode === 'shortdeck') {
+    if (isFlush) return mk(7, values);
+    if (isFullHouse) return mk(6, [groups[0].v, groups[1].v]);
+    if (isTrips) return mk(5, [groups[0].v, ...groups.slice(1).map(g => g.v)]);
+    if (isStraight) return mk(4, [straightHigh]);
+  } else {
+    if (isFullHouse) return mk(7, [groups[0].v, groups[1].v]);
+    if (isFlush) return mk(6, values);
+    if (isStraight) return mk(5, [straightHigh]);
+    if (isTrips) return mk(4, [groups[0].v, ...groups.slice(1).map(g => g.v)]);
+  }
+  if (isTwoPair) return mk(3, [groups[0].v, groups[1].v, groups[2].v]);
+  if (isPair) return mk(2, [groups[0].v, ...groups.slice(1).map(g => g.v)]);
+  return mk(1, values);
 };
 const compareHands = (a, b) => {
   if (a.rank !== b.rank) return a.rank - b.rank;
@@ -49,14 +76,31 @@ const combinations = (arr, k) => {
   helper(0);
   return res;
 };
-const getBestHandFrontend = (holeCards, communityCards) => {
+const getBestHandFrontend = (holeCards, communityCards, gameType = 'holdem') => {
   if (!holeCards || holeCards.length === 0) return null;
-  const allCards = [...holeCards, ...communityCards];
+  const community = communityCards || [];
+  // 🔥 REGLAS: Omaha usa EXACTAMENTE 2 cartas del jugador + 3 de la mesa;
+  // Hold'em/Short Deck mezclan libremente. El ranking de Short Deck es distinto
+  // (Color > Full, Trío > Escalera).
+  if (gameType === 'omaha' && holeCards.length >= 2 && community.length >= 3) {
+    const holeParsed = holeCards.map(parseCard);
+    const commParsed = community.map(parseCard);
+    let best = null, bestCombo = null;
+    for (const h of combinations(holeParsed, 2)) {
+      for (const c of combinations(commParsed, 3)) {
+        const e = evaluate5([...h, ...c], 'holdem');
+        if (!best || compareHands(e, best) > 0) { best = e; bestCombo = [...h, ...c]; }
+      }
+    }
+    return bestCombo ? bestCombo.map(c => c.valueStr + c.suit) : null;
+  }
+  const allCards = [...holeCards, ...community];
   if (allCards.length < 5) return null;
+  const mode = gameType === 'shortdeck' ? 'shortdeck' : 'holdem';
   const parsed = allCards.map(parseCard);
   let best = null; let bestCombo = null;
   for (const c of combinations(parsed, 5)) {
-    const e = evaluate5(c);
+    const e = evaluate5(c, mode);
     if (!best || compareHands(e, best) > 0) { best = e; bestCombo = c; }
   }
   return bestCombo ? bestCombo.map(c => c.valueStr + c.suit) : null;
@@ -272,7 +316,7 @@ const PlayingCard = ({ cardString, width = '100px', height = '140px', style = {}
                   <span style={{ fontSize: fontSizeSuit }}>{suit}</span>
                 </div>
                 {!isMini && !isSmall && (
-                  <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', fontSize: '3.5rem', opacity: 0.9 }}>{suit}</div>
+                  <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', fontSize: '2.9rem', opacity: 0.85 }}>{suit}</div>
                 )}
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1, transform: 'rotate(180deg)' }}>
                   <span style={{ fontSize: fontSizeRank, fontWeight: '900' }}>{rank}</span>
@@ -290,22 +334,23 @@ const PlayingCard = ({ cardString, width = '100px', height = '140px', style = {}
 // ============================================================
 // 🔥 COMPONENTE VISUAL PARA LAS FICHAS (ESTILO CASINO REAL) 🔥
 // ============================================================
-const ChipStack = ({ amount }) => {
+const ChipStack = ({ amount, small = false }) => {
   if (amount <= 0) return null;
 
-  const chipCount = Math.min(8, Math.max(1, Math.floor(amount / 10)));
+  const chipCount = Math.min(small ? 5 : 8, Math.max(1, Math.floor(amount / 10)));
   const colors = ['#e53935', '#1e88e5', '#43a047', '#fdd835'];
+  const chipSize = small ? '20px' : '26px';
 
   const chips = [];
   for (let i = 0; i < chipCount; i++) {
     chips.push(
       <div key={i} style={{
-        width: '26px', height: '26px',
+        width: chipSize, height: chipSize,
         borderRadius: '50%',
         background: colors[i % colors.length],
-        border: '3px dashed #fff',
+        border: small ? '2px dashed #fff' : '3px dashed #fff',
         boxShadow: '0 4px 8px rgba(0,0,0,0.8), inset 0 0 6px rgba(0,0,0,0.4), 0 0 0 1px rgba(0,0,0,0.3)',
-        marginTop: i > 0 ? '-20px' : '0',
+        marginTop: i > 0 ? `-${small ? '15px' : '20px'}` : '0',
         position: 'relative',
         zIndex: i
       }} />
@@ -320,13 +365,14 @@ const ChipStack = ({ amount }) => {
       <div style={{
         background: 'linear-gradient(180deg, rgba(20,20,20,0.95), rgba(0,0,0,0.95))',
         color: '#fdd835',
-        padding: '2px 10px',
+        padding: small ? '1px 8px' : '2px 10px',
         borderRadius: '12px',
-        fontSize: '0.85rem',
+        fontSize: small ? '0.72rem' : '0.85rem',
         fontWeight: '900',
         marginTop: '5px',
         border: '1px solid #fdd835',
-        boxShadow: '0 2px 6px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1)'
+        boxShadow: '0 2px 6px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1)',
+        whiteSpace: 'nowrap'
       }}>
         {amount}
       </div>
@@ -357,12 +403,14 @@ const Icons = {
 const SEAT_COUNT = 9;
 
 const seatPositions = [
-  { bottom: '-10%', left: '50%', transform: 'translateX(-50%)' },
+  // 🔥 VISUAL: el asiento 0 (el mío) sube a -4% para que las cartas en mano
+  // no se corten contra el borde inferior de la pantalla
+  { bottom: '-4%', left: '50%', transform: 'translateX(-50%)' },
   { bottom: '0%',   right: '20%' },
   { bottom: '20%',  right: '0%' },
   { top: '20%',     right: '0%' },
   { top: '0%',      right: '20%' },
-  { top: '-10%',    left: '50%', transform: 'translateX(-50%)' },
+  { top: '-6%',     left: '50%', transform: 'translateX(-50%)' },
   { top: '0%',      left: '20%' },
   { top: '20%',     left: '0%' },
   { bottom: '20%',  left: '0%' },
@@ -378,6 +426,33 @@ const betPositions = [
   { top: '20%',    left: '28%' },
   { top: '35%',    left: '12%' },
   { bottom: '35%', left: '12%' },
+];
+
+// 🔥 MÓVIL: posiciones propias de pantallas pequeñas. MI asiento (visualIndex 0)
+// pasa a ARRIBA-CENTRO: las cartas fijas y el panel de acciones viven abajo,
+// así mis cartas nunca tapan mi avatar ni mi nombre. Los rivales completan el
+// círculo dejando libre la franja inferior.
+const mobileSeatPositions = [
+  { top: '-4%',    left: '50%', transform: 'translateX(-50%)' }, // 0 · YO (arriba-centro)
+  { top: '-2%',    right: '24%' },
+  { top: '14%',    right: '3%' },
+  { top: '34%',    right: '3%' },
+  { bottom: '6%',  right: '24%' },
+  { bottom: '2%',  left: '50%', transform: 'translateX(-50%)' }, // rival abajo-centro (despejado)
+  { bottom: '6%',  left: '24%' },
+  { top: '34%',    left: '3%' },
+  { top: '14%',    left: '3%' },
+];
+const mobileBetPositions = [
+  { top: '22%',    left: '50%', transform: 'translateX(-50%)' }, // apuesta del YO
+  { top: '14%',    right: '28%' },
+  { top: '26%',    right: '14%' },
+  { top: '38%',    right: '14%' },
+  { bottom: '24%', right: '28%' },
+  { bottom: '16%', left: '50%', transform: 'translateX(-50%)' },
+  { bottom: '24%', left: '28%' },
+  { top: '38%',    left: '14%' },
+  { top: '26%',    left: '14%' },
 ];
 
 // ============================================================
@@ -441,6 +516,16 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
   const [myCards, setMyCards] = useState([]);
   const [mySocketId, setMySocketId] = useState(null);
 
+  // 🔥 REGLAS: tipo de juego de la mesa (holdem | omaha | shortdeck). Lo manda
+  // el estado público del motor; Omaha reparte 4 cartas en mano y exige usar
+  // exactamente 2 de ellas + 3 de la mesa.
+  const gameType = ['holdem', 'omaha', 'shortdeck'].includes(state.gameType || table.gameType)
+    ? (state.gameType || table.gameType) : 'holdem';
+  const isOmaha = gameType === 'omaha';
+  const isShortDeck = gameType === 'shortdeck';
+  const holeCardsCount = isOmaha ? 4 : 2;
+  const gameTypeLabel = isOmaha ? 'OMAHA · 4 cartas' : (isShortDeck ? 'SHORT DECK 6+' : "HOLD'EM");
+
   // 🔥 TIENDA: estilo de cartas equipado + emojis comprados para usar en la mesa
   const [cardStyleState, setCardStyleState] = useState(ACTIVE_CARD_STYLE);
   const [ownedEmotes, setOwnedEmotes] = useState([]);
@@ -472,7 +557,9 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
   const [userBalance, setUserBalance] = useState(0);
   const [turnTime, setTurnTime] = useState(50);
   const [showdownData, setShowdownData] = useState(null);
-  const [isChatOpen, setIsChatOpen] = useState(true);
+  // 🔥 MÓVIL: el chat arranca CERRADO (antes abría el cajón a pantalla completa
+  // tapando la mesa al entrar; en escritorio sí inicia abierto).
+  const [isChatOpen, setIsChatOpen] = useState(!isMobile);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState([{ user: 'Sistema', text: 'Bienvenido a RoyalBET.', type: 'system' }]);
   const [chatInput, setChatInput] = useState('');
@@ -1008,6 +1095,14 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             width: 100% !important;
           }
         }
+
+        /* 🔥 VISUAL: feedback táctil en los botones de acción */
+        .action-btn { touch-action: manipulation; transition: transform 0.08s ease, filter 0.15s ease; -webkit-tap-highlight-color: transparent; }
+        .action-btn:active:not(:disabled) { transform: scale(0.96); filter: brightness(1.15); }
+        .action-btn:disabled { cursor: not-allowed; }
+
+        /* 🔥 VISUAL: brillo del jugador en turno sobre el nombre */
+        .seat-name-turn { text-shadow: 0 0 8px rgba(124, 255, 0, 0.55); }
       `}</style>
 
       {/* 🎉 CONFETTI si gano el showdown */}
@@ -1105,7 +1200,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
       )}
 
       {/* INFO DE LA MESA */}
-      <div className="table-info-box" style={{ position: 'absolute', top: isMobile ? '8px' : '20px', right: isMobile ? '8px' : '20px', background: '#0B1220', border: '1px solid #D4AF37', borderRadius: '10px', padding: isMobile ? '5px 10px' : '10px 20px', zIndex: 100, textAlign: 'right' }}>
+      <div className="table-info-box" style={{ position: 'absolute', top: isMobile ? '8px' : '20px', right: isMobile ? '8px' : '20px', background: '#0B1220', border: '1px solid #D4AF37', borderRadius: '10px', padding: isMobile ? '5px 10px' : '10px 20px', zIndex: 100, textAlign: 'right', maxWidth: '46vw' }}>
         <h2 style={{ margin: 0, color: '#D4AF37', fontSize: isMobile ? '0.9rem' : '1.2rem', fontWeight: '900' }}>RoyalBET</h2>
         <div className="blinds" style={{ color: '#fff', fontSize: isMobile ? '0.66rem' : '0.9rem', marginTop: '3px' }}>
           {tableName} <span style={{ color: '#00e676', marginLeft: '6px' }}>
@@ -1113,6 +1208,18 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
               ? `Nv.${state.blindLevel || 1} · ${state.smallBlind}/${state.bigBlind}`
               : isPractice ? 'Freeroll' : `${state.smallBlind}/${state.bigBlind} NTX-20`}
           </span>
+        </div>
+        {/* 🔥 REGLAS: badge con la variante jugada en esta mesa */}
+        <div style={{
+          display: 'inline-block', marginTop: isMobile ? '3px' : '6px',
+          padding: isMobile ? '1px 7px' : '2px 10px', borderRadius: '10px',
+          fontSize: isMobile ? '0.58rem' : '0.72rem', fontWeight: 'bold',
+          background: isOmaha ? 'rgba(59,130,246,0.18)' : (isShortDeck ? 'rgba(168,85,247,0.18)' : 'rgba(0,230,118,0.12)'),
+          border: isOmaha ? '1px solid rgba(59,130,246,0.55)' : (isShortDeck ? '1px solid rgba(168,85,247,0.55)' : '1px solid rgba(0,230,118,0.45)'),
+          color: isOmaha ? '#60a5fa' : (isShortDeck ? '#c084fc' : '#00e676'),
+          letterSpacing: '0.4px'
+        }}>
+          {gameTypeLabel}
         </div>
         <div className="players" style={{ color: '#aaa', fontSize: isMobile ? '0.6rem' : '0.8rem', marginTop: '2px' }}>
           {isTournament
@@ -1156,7 +1263,13 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             }}>
               <div style={{
                 width: '100%', height: '100%',
-                background: 'radial-gradient(ellipse at center, #2e7d32 0%, #1b5e20 40%, #0d3b13 100%)',
+                // 🔥 VISUAL: el paño cambia de tinte según la variante (Omaha azul,
+                // Short Deck púrpura, Hold'em verde clásico) para distinguir salas de un vistazo
+                background: isOmaha
+                  ? 'radial-gradient(ellipse at center, #1e5a8a 0%, #123c5e 40%, #0a2540 100%)'
+                  : (isShortDeck
+                    ? 'radial-gradient(ellipse at center, #4a2470 0%, #35185a 40%, #1d0d33 100%)'
+                    : 'radial-gradient(ellipse at center, #2e7d32 0%, #1b5e20 40%, #0d3b13 100%)'),
                 borderRadius: isMobile ? '150px' : '260px',
                 boxShadow: 'inset 0 0 100px rgba(0,0,0,0.75), inset 0 0 30px rgba(0,0,0,0.5)',
                 border: '2px solid rgba(0,0,0,0.3)',
@@ -1168,6 +1281,14 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                   backgroundImage: 'radial-gradient(circle, rgba(0,0,0,0.04) 1px, transparent 1px)',
                   backgroundSize: '4px 4px',
                   opacity: 0.6,
+                }} />
+                {/* 🔥 VISUAL: halo suave detrás de las cartas comunitarias */}
+                <div style={{
+                  position: 'absolute', top: '40%', left: '50%', transform: 'translate(-50%, -50%)',
+                  width: isMobile ? '60%' : '52%', height: isMobile ? '38%' : '42%',
+                  borderRadius: '50%',
+                  background: 'radial-gradient(ellipse at center, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.035) 45%, transparent 70%)',
+                  pointerEvents: 'none'
                 }} />
                 <h1 style={{
                   margin: 0, color: 'rgba(255,255,255,0.05)', fontSize: isMobile ? '2.2rem' : '5rem',
@@ -1207,8 +1328,8 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             const totalSeats = state.seats.length;
             const realIndex = (offset + visualIndex) % totalSeats;
             const player = state.seats[realIndex];
-            const pos = seatPositions[visualIndex] || {};
-            const betPos = betPositions[visualIndex] || {};
+            const pos = (isMobile ? mobileSeatPositions : seatPositions)[visualIndex] || {};
+            const betPos = (isMobile ? mobileBetPositions : betPositions)[visualIndex] || {};
             const isTurn = player?.socketId === state.currentTurn;
             const isMe = player?.socketId === mySocketId;
             const showdownPlayer = isShowdown ? showdownData.all.find(p => p.username === player?.username) : null;
@@ -1217,8 +1338,12 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             const avatarUrl = player?.avatar_url ? player.avatar_url : `https://api.dicebear.com/7.x/adventurer/svg?seed=${player?.username || 'player'}`;
 
             const best5Cards = (player && isHandInProgress && state.communityCards.length >= 3)
-              ? getBestHandFrontend(player.cards || (isMe ? myCards : []), state.communityCards)
+              ? getBestHandFrontend(player.cards || (isMe ? myCards : []), state.communityCards, gameType)
               : null;
+
+            // 🔥 REGLAS: número de cartas ocultas de un rival = cartas en mano
+            // de la variante (4 en Omaha, 2 en Hold'em/Short Deck)
+            const rivalHiddenCards = Array.from({ length: holeCardsCount });
 
             return (
               <div key={visualIndex}>
@@ -1228,19 +1353,28 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                   {player ? (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: player.status === 'folded' ? 0.4 : 1, transition: 'all 0.2s' }}>
 
-                      {/* Cartas boca abajo de los rivales */}
+                      {/* Cartas boca abajo de los rivales (2 en Hold'em/Short Deck, 4 en Omaha) */}
                       {(!isMe && isHandInProgress && player.status !== 'folded' && player.chips > 0) && (
-                        <div style={{ position: 'absolute', top: isMobile ? '-26px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
-                          <PlayingCard hidden width={isMobile ? '22px' : '35px'} height={isMobile ? '32px' : '50px'} style={{ transform: 'rotate(-10deg)' }} animate={true} />
-                          <PlayingCard hidden width={isMobile ? '22px' : '35px'} height={isMobile ? '32px' : '50px'} style={{ transform: 'rotate(10deg)', marginLeft: isMobile ? '-10px' : '-15px' }} animate={true} />
+                        <div style={{ position: 'absolute', top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
+                          {rivalHiddenCards.map((_, i) => (
+                            <PlayingCard key={i} hidden width={isMobile ? '20px' : '32px'} height={isMobile ? '30px' : '46px'}
+                              style={{
+                                transform: `rotate(${(i - (holeCardsCount - 1) / 2) * 7}deg)`,
+                                marginLeft: i > 0 ? (isMobile ? '-8px' : holeCardsCount > 2 ? '-14px' : '-13px') : '0'
+                              }} animate={true} />
+                          ))}
                         </div>
                       )}
 
-                      {/* Cartas reveladas en el Showdown */}
+                      {/* Cartas reveladas en el Showdown (se reparten en abanico, 2 o 4) */}
                       {(isShowdown && showdownPlayer) && (
-                        <div style={{ position: 'absolute', top: isMobile ? '-26px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
-                          {showdownPlayer.cards.map((c, i) => (
-                            <PlayingCard key={i} cardString={c} width={isMobile ? '22px' : '35px'} height={isMobile ? '32px' : '50px'} style={{ transform: `rotate(${i === 0 ? -8 : 8}deg)`, marginLeft: i === 1 ? (isMobile ? '-10px' : '-15px') : '0' }} reveal={true} />
+                        <div style={{ position: 'absolute', top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
+                          {showdownPlayer.cards.map((c, i, arr) => (
+                            <PlayingCard key={i} cardString={c} width={isMobile ? '20px' : '32px'} height={isMobile ? '30px' : '46px'}
+                              style={{
+                                transform: `rotate(${(i - (arr.length - 1) / 2) * 7}deg)`,
+                                marginLeft: i > 0 ? (isMobile ? '-8px' : arr.length > 2 ? '-14px' : '-13px') : '0'
+                              }} reveal={true} />
                           ))}
                         </div>
                       )}
@@ -1267,24 +1401,41 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                         )}
 
                         {best5Cards && !isMobile && (
-                          <div style={{ position: 'absolute', top: '50%', left: visualIndex === 0 ? '105%' : 'auto', right: visualIndex === 0 ? 'auto' : '105%', transform: 'translateY(-50%)', display: 'flex', gap: '1px', zIndex: 30, background: 'rgba(20, 20, 20, 0.95)', padding: '3px', borderRadius: '4px', border: '1px solid rgba(255,215,0,0.5)', boxShadow: '0 4px 8px rgba(0,0,0,0.8)', alignItems: 'center', whiteSpace: 'nowrap' }}>
+                          /* 🔥 VISUAL: en el asiento 0 (abajo-centro) el panel va a la
+                             IZQUIERDA (sobre el paño libre); en el resto, hacia dentro */
+                          <div style={{ position: 'absolute', top: '50%', left: visualIndex === 0 ? 'auto' : '105%', right: visualIndex === 0 ? '105%' : 'auto', transform: 'translateY(-50%)', display: 'flex', gap: '1px', zIndex: 30, background: 'rgba(20, 20, 20, 0.95)', padding: '3px', borderRadius: '4px', border: '1px solid rgba(255,215,0,0.5)', boxShadow: '0 4px 8px rgba(0,0,0,0.8)', alignItems: 'center', whiteSpace: 'nowrap' }}>
                             {best5Cards.map((c, i) => <PlayingCard key={i} cardString={c} width="18px" height="25px" />)}
                           </div>
                         )}
                       </div>
 
                       {/* Caja de Nombre y Fichas */}
-                      <div style={{ background: '#0B1220', color: '#fff', fontSize: isMobile ? '0.62rem' : '0.85rem', padding: isMobile ? '2px 6px' : '4px 10px', borderRadius: isMobile ? '6px' : '8px', marginTop: isMobile ? '-8px' : '-10px', width: 'auto', minWidth: isMobile ? '62px' : '90px', textAlign: 'center', border: isTurn ? '1px solid #7CFF00' : '1px solid #333', zIndex: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', boxShadow: '0 4px 8px rgba(0,0,0,0.8)' }}>
-                        <span style={{ fontWeight: 'bold', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: isMobile ? '58px' : '85px' }}>{player.username}</span>
+                      <div style={{ background: '#0B1220', color: '#fff', fontSize: isMobile ? '0.62rem' : '0.85rem', padding: isMobile ? '2px 6px' : '4px 10px', borderRadius: isMobile ? '6px' : '8px', marginTop: isMobile ? '-8px' : '-10px', width: 'auto', minWidth: isMobile ? '62px' : '90px', textAlign: 'center', border: isTurn ? '1px solid #7CFF00' : '1px solid #333', zIndex: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', boxShadow: isTurn ? '0 0 12px rgba(124,255,0,0.35)' : '0 4px 8px rgba(0,0,0,0.8)' }}>
+                        <span className={isTurn ? 'seat-name-turn' : undefined} style={{ fontWeight: 'bold', color: isTurn ? '#fff' : '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: isMobile ? '58px' : '85px' }}>{player.username}</span>
                         <span style={{ color: '#F5E663', fontWeight: '900', fontSize: isMobile ? '0.72rem' : '1rem' }}>{player.chips}</span>
                       </div>
 
-                      {/* Tus cartas */}
-                      {isMe && myCards.length > 0 && !isBroke && !isSpectatorMode && (
-                        <div style={{ position: 'absolute', bottom: isMobile ? '-64px' : '-110px', left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: isMobile ? '4px' : '5px', zIndex: 15 }}>
-                          {myCards.map((c, i) => (
-                            <PlayingCard key={i} cardString={c} width={isMobile ? '46px' : '75px'} height={isMobile ? '64px' : '105px'} style={{ transform: `rotate(${i === 0 ? -3 : 3}deg) translateY(${i === 0 ? 5 : 0}px)` }} animate={true} />
+                      {/* Tus cartas (4 en Omaha se muestran más compactas).
+                          En escritorio quedan bajo MI asiento; el asiento 0 está
+                          subido para que no se corten con el borde. */}
+                      {isMe && myCards.length > 0 && !isBroke && !isSpectatorMode && !isMobile && (
+                        <div style={{ position: 'absolute', bottom: '-94px', left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: myCards.length > 2 ? '3px' : '5px', zIndex: 15 }}>
+                          {myCards.map((c, i, arr) => (
+                            <PlayingCard key={i} cardString={c}
+                              width={arr.length > 2 ? '62px' : '74px'} height={arr.length > 2 ? '84px' : '100px'}
+                              style={{ transform: `rotate(${(i - (arr.length - 1) / 2) * 3}deg) translateY(${i % 2 === 0 ? 3 : 0}px)` }} animate={true} />
                           ))}
+                        </div>
+                      )}
+                      {/* 🔥 REGLAS: recordatorio de Omaha sobre MI avatar (zona libre
+                          del paño; debajo de las cartas se cortaba con el borde) */}
+                      {isMe && isOmaha && myCards.length > 0 && !isBroke && !isSpectatorMode && !isMobile && (
+                        <div style={{
+                          position: 'absolute', top: '-30px', left: '50%', transform: 'translateX(-50%)',
+                          whiteSpace: 'nowrap', background: 'rgba(11,18,32,0.92)', border: '1px solid rgba(59,130,246,0.55)',
+                          color: '#60a5fa', fontSize: '0.68rem', fontWeight: 'bold', padding: '2px 10px', borderRadius: '10px', zIndex: 25
+                        }}>
+                          Usa exactamente 2 de tus 4 cartas
                         </div>
                       )}
 
@@ -1308,7 +1459,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
 
                 {player && player.currentBet > 0 && (
                   <div style={{ position: 'absolute', ...betPos, zIndex: 15 }}>
-                    <ChipStack amount={player.currentBet} />
+                    <ChipStack amount={player.currentBet} small={isMobile} />
                   </div>
                 )}
               </div>
@@ -1379,12 +1530,30 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         </div>
       )}
 
-      {/* 🔥 MÓVIL: tus cartas fijas sobre el panel de acciones (siempre visibles) */}
-      {isMobile && isMyTurn === false && myCards.length > 0 && !isBroke && !isSpectatorMode && mySeatIndex !== -1 && (
-        <div style={{ position: 'fixed', bottom: '158px', left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: '4px', zIndex: 60 }}>
-          {myCards.map((c, i) => (
-            <PlayingCard key={i} cardString={c} width="46px" height="64px" style={{ transform: `rotate(${i === 0 ? -3 : 3}deg)` }} animate={true} />
+      {/* 🔥 MÓVIL: tus cartas SIEMPRE visibles sobre el panel de acciones.
+          Antes desaparecían justo cuando llegaba tu turno (el momento en que
+          más las necesitas). El offset se adapta a la altura del panel. */}
+      {isMobile && myCards.length > 0 && !isBroke && !isSpectatorMode && mySeatIndex !== -1 && (
+        <div style={{
+          position: 'fixed',
+          bottom: isMyTurn ? '228px' : '168px',
+          left: '50%', transform: 'translateX(-50%)',
+          display: 'flex', gap: myCards.length > 2 ? '3px' : '5px',
+          zIndex: 60, transition: 'bottom 0.2s ease'
+        }}>
+          {myCards.map((c, i, arr) => (
+            <PlayingCard key={i} cardString={c} width={arr.length > 2 ? '40px' : '48px'} height={arr.length > 2 ? '58px' : '68px'}
+              style={{ transform: `rotate(${(i - (arr.length - 1) / 2) * 3}deg)` }} animate={true} />
           ))}
+          {isOmaha && !isMyTurn && (
+            <div style={{
+              position: 'absolute', bottom: '-20px', left: '50%', transform: 'translateX(-50%)',
+              whiteSpace: 'nowrap', background: 'rgba(11,18,32,0.92)', border: '1px solid rgba(59,130,246,0.55)',
+              color: '#60a5fa', fontSize: '0.6rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '9px'
+            }}>
+              Usa exactamente 2
+            </div>
+          )}
         </div>
       )}
 
@@ -1420,11 +1589,11 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             <span style={{ color: '#888', fontWeight: 'bold', width: '100%', textAlign: 'center', background: '#0B1220', padding: '15px', borderRadius: '8px' }}>Esperando nueva mano...</span>
           ) : (
             <>
-              <button disabled={!isMyTurn} onClick={() => { playSound('fold'); action('fold'); }} style={{ flex: 1, padding: isMobile ? '16px 0' : '15px 0', background: isMyTurn ? 'linear-gradient(180deg, #d32f2f 0%, #b71c1c 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed', WebkitTapHighlightColor: 'transparent' }}>Pasar</button>
-              <button disabled={!isMyTurn} onClick={() => { playSound(toCall > 0 ? 'call' : 'check'); action(toCall > 0 ? 'call' : 'check'); }} style={{ flex: 1.4, padding: isMobile ? '16px 0' : '15px 0', background: isMyTurn ? 'linear-gradient(180deg, #1976d2 0%, #0d47a1 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed', WebkitTapHighlightColor: 'transparent' }}>
+              <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound('fold'); action('fold'); }} style={{ flex: 1, padding: isMobile ? '14px 0' : '15px 0', minHeight: isMobile ? '48px' : undefined, background: isMyTurn ? 'linear-gradient(180deg, #d32f2f 0%, #b71c1c 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>Pasar</button>
+              <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound(toCall > 0 ? 'call' : 'check'); action(toCall > 0 ? 'call' : 'check'); }} style={{ flex: 1.4, padding: isMobile ? '14px 0' : '15px 0', minHeight: isMobile ? '48px' : undefined, background: isMyTurn ? 'linear-gradient(180deg, #1976d2 0%, #0d47a1 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>
                 {toCall > 0 ? `Igualar ${toCall}` : 'Pasar turno'}
               </button>
-              <button disabled={!isMyTurn} onClick={() => { playSound('chipBet'); action('raise', actualRaiseAmount); }} style={{ flex: 1.4, padding: isMobile ? '16px 0' : '15px 0', background: isMyTurn ? 'linear-gradient(180deg, #e2b04a 0%, #b48521 100%)' : '#1a1a1a', color: isMyTurn ? '#000' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed', WebkitTapHighlightColor: 'transparent' }}>
+              <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound('chipBet'); action('raise', actualRaiseAmount); }} style={{ flex: 1.4, padding: isMobile ? '14px 0' : '15px 0', minHeight: isMobile ? '48px' : undefined, background: isMyTurn ? 'linear-gradient(180deg, #e2b04a 0%, #b48521 100%)' : '#1a1a1a', color: isMyTurn ? '#000' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>
                 {toCall > 0 ? `Subir a ${actualRaiseAmount}` : `Apostar ${actualRaiseAmount}`}
               </button>
             </>
@@ -1661,8 +1830,10 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         ))}
       </div>
 
-      {/* 🔥 TIENDA: botón + selector de emojis (solo los comprados) */}
-      <div style={{ position: 'fixed', bottom: isMobile ? '170px' : '120px', right: '14px', zIndex: 9501 }}>
+      {/* 🔥 TIENDA: botón + selector de emojis (solo los comprados).
+          En escritorio se coloca a la IZQUIERDA del panel de acciones para no
+          tapar el botón de All-In; en móvil queda sobre el panel. */}
+      <div style={{ position: 'fixed', bottom: isMobile ? '170px' : '30px', right: isMobile ? '14px' : '400px', zIndex: 9501 }}>
         {showEmotePicker && (
           <div style={{ position: 'absolute', bottom: '55px', right: 0, background: '#1a1d24', border: '1px solid #2d3748', borderRadius: '12px', padding: '10px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', boxShadow: '0 10px 30px rgba(0,0,0,0.8)', animation: 'settingsPop 0.2s ease-out' }}>
             {ownedEmotes.length === 0 ? (

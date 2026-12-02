@@ -1,25 +1,38 @@
-import { useState, useEffect } from 'react';
-import { changelogData } from './changelogData'; 
+import { useState, useEffect, lazy, Suspense } from 'react';
+import { changelogData } from './changelogData';
 import PokerTable from './PokerTable';
-import TournamentDetails from './TournamentDetails';
-import Wallet from './Wallet';
-import AdminPanel from './AdminPanel';
-import InviteFriends from './InviteFriends';
-import Security from './Security';
-import Settings from './Settings';
-import Club from './Club';
-import ServerConfig from './ServerConfig'; 
-import CasualRooms from './CasualRooms'; 
-import FuturesGames from './FuturesGames'; 
-import TournamentLobby from './TournamentLobby';
-import TournamentHub from './TournamentHub';
-import Login from './Login'; 
-import Profile from './Profile';
-import Mailbox from './Mailbox';
-import ActivityCenter from './ActivityCenter';
+import CasualRooms from './CasualRooms';
+import FuturesGames from './FuturesGames';
+import Login from './Login';
 import { API_URL } from './config';
 import { setSoundPref, readRoyalSettings } from './soundPrefs';
-import Tienda from './Tienda';
+
+// 🔥 RENDIMIENTO (P2-13): code-splitting — las páginas pesadas se cargan bajo
+// demanda con React.lazy. El bundle inicial baja de ~674 kB y cada página se
+// convierte en su propio chunk que solo se descarga al entrar.
+const TournamentDetails = lazy(() => import('./TournamentDetails'));
+const TournamentLobby = lazy(() => import('./TournamentLobby'));
+const TournamentHub = lazy(() => import('./TournamentHub'));
+const Wallet = lazy(() => import('./Wallet'));
+const AdminPanel = lazy(() => import('./AdminPanel'));
+const InviteFriends = lazy(() => import('./InviteFriends'));
+const Security = lazy(() => import('./Security'));
+const Settings = lazy(() => import('./Settings'));
+const Club = lazy(() => import('./Club'));
+const ServerConfig = lazy(() => import('./ServerConfig'));
+const Profile = lazy(() => import('./Profile'));
+const Mailbox = lazy(() => import('./Mailbox'));
+const ActivityCenter = lazy(() => import('./ActivityCenter'));
+const Tienda = lazy(() => import('./Tienda'));
+
+// Pantalla de carga mientras llega el chunk de la página
+const PageLoader = () => (
+  <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#D4AF37', fontSize: '1rem', fontWeight: 'bold' }}>
+    Cargando...
+  </div>
+);
+const LazyPage = ({ children }) => <Suspense fallback={<PageLoader />}>{children}</Suspense>;
+
 
 // 🔥 CLUBES: módulo activado (sistema completo de clubes: niveles, fichas,
 // moderador, torneos de club con visibilidad en el lobby del casino)
@@ -689,7 +702,7 @@ function App() {
         {renderSessionModal()}
         {renderPokerTable()}
         {renderTablesBar()}
-        <TournamentDetails tournament={selectedTable} onBack={() => setSelectedTable(null)} onJoin={() => { setSelectedTable(null); joinTable({ isActive: true, tableData: { name: "Torneo", blinds: "10/20", maxPlayers: 9 } }); }} />
+        <LazyPage><TournamentDetails tournament={selectedTable} onBack={() => setSelectedTable(null)} onJoin={() => { setSelectedTable(null); joinTable({ isActive: true, tableData: { name: "Torneo", blinds: "10/20", maxPlayers: 9 } }); }} /></LazyPage>
       </>
     );
   }
@@ -700,7 +713,7 @@ function App() {
         {renderSessionModal()}
         {renderPokerTable()}
         {renderTablesBar()}
-        <TournamentLobby tournament={activeTournament} onBack={() => setActiveTournament(null)} />
+        <LazyPage><TournamentLobby tournament={activeTournament} onBack={() => setActiveTournament(null)} /></LazyPage>
       </>
     );
   }
@@ -898,23 +911,23 @@ function App() {
 
       {currentPage === 'casual' && <CasualRooms onBack={() => setCurrentPage('lobby')} onJoinTable={joinTable} />}
       {currentPage === 'tournaments' && (
-        <TournamentHub
+        <LazyPage><TournamentHub
           user={user}
           onBack={() => setCurrentPage('lobby')}
           onEnterTournament={joinTable}
           showToast={setToast}
-        />
+        /></LazyPage>
       )}
       {currentPage === 'futures' && <FuturesGames onBack={() => setCurrentPage('lobby')} onEnterTournament={setActiveTournament} />}
       {currentPage === 'slots' && <PlaceholderPage title="Tragamonedas" icon="Slot" onBack={() => setCurrentPage('lobby')} />}
       {currentPage === 'minigames' && <PlaceholderPage title="Minijuegos" icon="Gamepad" onBack={() => setCurrentPage('lobby')} />}
-      {currentPage === 'mail' && <Mailbox user={user} onBack={() => setCurrentPage('lobby')} />}
-      {currentPage === 'tienda' && <Tienda user={user} onBack={() => setCurrentPage('lobby')} fetchBalance={fetchBalance} />}
+      {currentPage === 'mail' && <LazyPage><Mailbox user={user} onBack={() => setCurrentPage('lobby')} /></LazyPage>}
+      {currentPage === 'tienda' && <LazyPage><Tienda user={user} onBack={() => setCurrentPage('lobby')} fetchBalance={fetchBalance} /></LazyPage>}
       {currentPage === 'market' && <PlaceholderPage title="Mercado de Fichas" icon="Market" onBack={() => setCurrentPage('lobby')} />}
-      
-      {currentPage === 'activity' && <ActivityCenter user={user} onBack={() => setCurrentPage('lobby')} />}
 
-      {SHOW_CLUB_MODULE && currentPage === 'club' && <Club user={user} onBack={() => setCurrentPage('lobby')} onPlayTable={joinTable} />}
+      {currentPage === 'activity' && <LazyPage><ActivityCenter user={user} onBack={() => setCurrentPage('lobby')} /></LazyPage>}
+
+      {SHOW_CLUB_MODULE && currentPage === 'club' && <LazyPage><Club user={user} onBack={() => setCurrentPage('lobby')} onPlayTable={joinTable} /></LazyPage>}
 
       {currentPage === 'changelog' && (
         <main className="main-area">
@@ -935,12 +948,12 @@ function App() {
         </main>
       )}
 
-      {currentPage === 'wallet' && <Wallet balance={balance} user={user} fetchBalance={fetchBalance} onBack={() => setCurrentPage('lobby')} />}
-      {currentPage === 'admin-billetera' && <AdminPanel user={user} onBack={() => setCurrentPage('lobby')} />}
-      {currentPage === 'invite' && <InviteFriends user={user} referralStats={referralStats} />}
+      {currentPage === 'wallet' && <LazyPage><Wallet balance={balance} user={user} fetchBalance={fetchBalance} onBack={() => setCurrentPage('lobby')} /></LazyPage>}
+      {currentPage === 'admin-billetera' && <LazyPage><AdminPanel user={user} onBack={() => setCurrentPage('lobby')} /></LazyPage>}
+      {currentPage === 'invite' && <LazyPage><InviteFriends user={user} referralStats={referralStats} /></LazyPage>}
 
       {currentPage === 'security' && (
-        <Security
+        <LazyPage><Security
           user={user}
           setUser={setUser} // 🔥 AGREGADO AQUÍ: Para que Security pueda actualizar el teléfono
           hasPin={hasPin}
@@ -961,23 +974,23 @@ function App() {
           setCurrentPage={setCurrentPage}
           setIsEditingProfile={setIsEditingProfile}
           Icons={Icons}
-        />
+        /></LazyPage>
       )}
 
-      {currentPage === 'server-config' && <ServerConfig onBack={() => setCurrentPage('lobby')} />}
+      {currentPage === 'server-config' && <LazyPage><ServerConfig onBack={() => setCurrentPage('lobby')} /></LazyPage>}
 
       {currentPage === 'settings' && (
-        <Settings
+        <LazyPage><Settings
           settingsTab={settingsTab}
           setSettingsTab={setSettingsTab}
           settings={settings}
           handleSettingChange={handleSettingChange}
           handleSaveSettings={handleSaveSettings}
-        />
+        /></LazyPage>
       )}
 
       {currentPage === 'profile' && (
-        <Profile
+        <LazyPage><Profile
           user={user}
           balance={balance}
           profileData={profileData}
@@ -988,7 +1001,7 @@ function App() {
           profileTab={profileTab}
           setProfileTab={setProfileTab}
           Icons={Icons}
-        />
+        /></LazyPage>
       )}
 
       {/* 🔥 BARRA DE NAVEGACIÓN INFERIOR (SOLO MÓVIL) 🔥 */}
