@@ -9,8 +9,11 @@ const { JWT_SECRET, FRONTEND_URL } = require('../config');
 const { verifyToken, registerSession, invalidateSession } = require('../middlewares/auth');
 const { getClientIp } = require('../utils/ip');
 const { enviarCorreoVerificacion, enviarCorreoRecuperacion } = require('../utils/email');
-// 🔥 SEGURIDAD: rate limiting específico contra fuerza bruta
-const { authLimiter } = require('../middlewares/rateLimiter');
+// 🔥 FIX (bloqueo "Demasiados intentos"): cubos SEPARADOS por ruta y los
+// validadores corren ANTES del limiter → los 400 de forma (campos vacíos,
+// formato incorrecto) NO queman intentos; solo los fallos reales de
+// credenciales (401) cuentan hacia el bloqueo.
+const { loginLimiter, registerLimiter, codeLimiter, pwdResetLimiter } = require('../middlewares/rateLimiter');
 // ===========================================================
 // VALIDADOR
 // ===========================================================
@@ -37,7 +40,7 @@ async function generateUniqueId() {
     return uniqueId;
 }
 
-router.post('/register', authLimiter, validateRegister, async (req, res) => {
+router.post('/register', validateRegister, registerLimiter, async (req, res) => {
     const { username, email, phone, password, referred_by } = req.body;
     if (!username || !password) return res.status(400).json({ error: 'Usuario y contrasena obligatorios' });
     try {
@@ -73,7 +76,7 @@ router.post('/register', authLimiter, validateRegister, async (req, res) => {
     }
 });
 
-router.post('/login', authLimiter, validateLogin, async (req, res) => {
+router.post('/login', validateLogin, loginLimiter, async (req, res) => {
     const { identifier, password } = req.body;
     try {
         const [users] = await pool.query(
@@ -228,7 +231,7 @@ router.post('/auth/set-email', validateSetEmail, async (req, res) => {
     }
 });
 
-router.post('/verify-login-code', authLimiter, validateLoginCode, async (req, res) => {
+router.post('/verify-login-code', validateLoginCode, codeLimiter, async (req, res) => {
     const { identifier, code } = req.body;
     if (!identifier || !code) return res.status(400).json({ error: 'Faltan datos' });
 
@@ -320,7 +323,7 @@ router.post('/logout', verifyToken, async (req, res) => {
 });
 
 // ?? NUEVO (Paso 4.4): Solicitar código de recuperación
-router.post('/auth/forgot-password', authLimiter, async (req, res) => {
+router.post('/auth/forgot-password', pwdResetLimiter, async (req, res) => {
     const { identifier } = req.body;
     if (!identifier) return res.status(400).json({ error: 'Debes ingresar tu usuario o correo' });
 
@@ -367,7 +370,7 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
 });
 
 // ?? NUEVO (Paso 4.4): Restablecer contraseña con el código
-router.post('/auth/reset-password', authLimiter, async (req, res) => {
+router.post('/auth/reset-password', codeLimiter, async (req, res) => {
     const { identifier, code, newPassword } = req.body;
     if (!identifier || !code || !newPassword) {
         return res.status(400).json({ error: 'Faltan datos (usuario, código y nueva contraseña)' });

@@ -9,7 +9,7 @@ const { getFundConfig, applyRake } = require('../services/funds');
 const { getGames, getGameById, LATE_REG_MS } = require('../services/futures');
 const { getSeats, getTable } = require('../services/practice-table');
 const mtt = require('../services/mtt-tournaments');
-const { authLimiter, betLimiter } = require('../middlewares/rateLimiter');
+const { registerLimiter, betLimiter } = require('../middlewares/rateLimiter');
 // ===========================================================
 // VALIDADOR
 // ===========================================================
@@ -315,7 +315,7 @@ router.get('/poker/my-tables', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/futures-games/register', verifyToken, authLimiter, validateGameRegister, async (req, res) => {
+router.post('/futures-games/register', verifyToken, validateGameRegister, registerLimiter, async (req, res) => {
     const { gameId } = req.body;
     const userId = req.user.id;
 

@@ -502,6 +502,16 @@ class PokerTable {
 
     if (allActed && allMatched) { this.nextPhase(); return; }
 
+    // 🔥 REGLAS (all-in): si tras un fold solo queda UN jugador capaz de
+    // apostar y no debe nada (su apuesta ya iguala la más alta), la ronda
+    // está cerrada aunque no haya actuado en esta calle — nadie puede
+    // responderle. En preflop se respeta la opción de la ciega grande.
+    const canActNow = this.seats.filter(p => p !== null && p.status === 'playing');
+    if (canActNow.length === 1 && this.phase !== 'preflop') {
+      const lone = canActNow[0];
+      if (lone.currentBet >= this.currentBet) { this.nextPhase(); return; }
+    }
+
     let curIdx = this.seats.findIndex(p => p !== null && p.socketId === this.currentTurn);
 
     for (let i = 1; i <= this.maxPlayers; i++) {
@@ -542,6 +552,17 @@ class PokerTable {
       return;
     }
 
+    // 🔥 REGLAS (all-in): si tras cerrar la ronda de apuestas ya nadie puede
+    // apostar (todos los demás están all-in o solo queda un jugador con
+    // fichas), el board se corre COMPLETO sin más rondas. Antes se le volvía
+    // a preguntar al único jugador con fichas (pasar/subir) aunque ya nadie
+    // podía igualarle — con 2 jugadores tras igualar un all-in, por ejemplo.
+    const canAct = this.seats.filter(p => p !== null && p.status === 'playing');
+    if (this.getInHand().length >= 2 && canAct.length <= 1) {
+      this.runOutBoard();
+      return;
+    }
+
     for (let i = 1; i <= this.maxPlayers; i++) {
       let checkIdx = (this.dealerIndex + i) % this.maxPlayers;
       let p = this.seats[checkIdx];
@@ -575,6 +596,10 @@ class PokerTable {
   }
 
   runOutBoard() {
+    // 🔥 REGLAS (all-in): nadie actúa de aquí al showdown → limpiar turno y
+    // temporizador para que el frontend no muestre a nadie con la palabra.
+    if (this.turnTimeout) { clearTimeout(this.turnTimeout); this.turnTimeout = null; }
+    this.currentTurn = null;
     while (this.communityCards.length < 5) this.communityCards.push(this.deck.pop());
     this.showdown();
   }
