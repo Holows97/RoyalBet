@@ -384,7 +384,7 @@ const PotDisplay = ({ amount, isMobile }) => {
 // ============================================================
 // 🔥 COMPONENTE VISUAL PARA LAS FICHAS (ESTILO CASINO REAL) 🔥
 // ============================================================
-const ChipStack = ({ amount, small = false }) => {
+const ChipStack = ({ amount, small = false, showLabel = true }) => {
   if (amount <= 0) return null;
 
   const chipCount = Math.min(small ? 5 : 8, Math.max(1, Math.floor(amount / 10)));
@@ -412,20 +412,22 @@ const ChipStack = ({ amount, small = false }) => {
       <div style={{ display: 'flex', flexDirection: 'column-reverse', alignItems: 'center' }}>
         {chips}
       </div>
-      <div style={{
-        background: 'linear-gradient(180deg, rgba(20,20,20,0.95), rgba(0,0,0,0.95))',
-        color: '#fdd835',
-        padding: small ? '1px 8px' : '2px 10px',
-        borderRadius: '12px',
-        fontSize: small ? '0.72rem' : '0.85rem',
-        fontWeight: '900',
-        marginTop: '5px',
-        border: '1px solid #fdd835',
-        boxShadow: '0 2px 6px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1)',
-        whiteSpace: 'nowrap'
-      }}>
-        {amount}
-      </div>
+      {showLabel && (
+        <div style={{
+          background: 'linear-gradient(180deg, rgba(20,20,20,0.95), rgba(0,0,0,0.95))',
+          color: '#fdd835',
+          padding: small ? '1px 8px' : '2px 10px',
+          borderRadius: '12px',
+          fontSize: small ? '0.72rem' : '0.85rem',
+          fontWeight: '900',
+          marginTop: '5px',
+          border: '1px solid #fdd835',
+          boxShadow: '0 2px 6px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1)',
+          whiteSpace: 'nowrap'
+        }}>
+          {amount}
+        </div>
+      )}
     </div>
   );
 };
@@ -467,7 +469,10 @@ const seatPositions = [
 ];
 
 const betPositions = [
-  { bottom: '12%', left: '50%', transform: 'translateX(-50%)' },
+  // 🔥 FIX: la apuesta del asiento 0 (YO, abajo-centro) estaba centrada sobre el
+  // avatar y la píldora quedaba DETRÁS de él. Ahora va arriba-izquierda,
+  // despejada del avatar y del board (como la de Gildarts en tus capturas).
+  { bottom: '26%', left: '38%', transform: 'translateX(-50%)' },
   { bottom: '20%', right: '28%' },
   { bottom: '35%', right: '12%' },
   { top: '35%',    right: '12%' },
@@ -494,15 +499,17 @@ const mobileSeatPositions = [
   { top: '20%',    left: '3%' },
 ];
 const mobileBetPositions = [
-  { top: '22%',    left: '50%', transform: 'translateX(-50%)' }, // apuesta del YO
-  { top: '14%',    right: '28%' },
-  { top: '26%',    right: '14%' },
-  { top: '38%',    right: '14%' },
-  { bottom: '24%', right: '28%' },
-  { bottom: '16%', left: '50%', transform: 'translateX(-50%)' },
-  { bottom: '24%', left: '28%' },
-  { top: '38%',    left: '14%' },
-  { top: '26%',    left: '14%' },
+  // 🔥 FIX: posiciones medidas para NO caer detrás de las cajas de nombre,
+  // avatares ni abanicos de cartas (z del asiento 20 > apuesta 15):
+  { top: '24%',    left: '14%' },                              // apuesta del YO (v0): izquierda de mi nombre
+  { top: '14%',    right: '28%' },                             // v1: bajo su nombre ✓
+  { top: '44%',    right: '34%' },                             // v2: hacia el centro, libre del fan
+  { top: '54%',    right: '26%' },                             // v3: entre avatar y centro
+  { top: '66%',    right: '38%' },                             // v4: sobre su avatar, hacia el centro
+  { bottom: '18%', left: '50%', transform: 'translateX(-50%)' },// v5: sobre su avatar
+  { top: '66%',    left: '30%' },                              // v6 (espejo de v4)
+  { top: '54%',    left: '26%' },                              // v7 (espejo de v3)
+  { top: '44%',    left: '34%' },                              // v8 (espejo de v2)
 ];
 
 // ============================================================
@@ -604,6 +611,21 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
   const [blindMsg, setBlindMsg] = useState('');
   const [raiseAmount, setRaiseAmount] = useState(0.5);
   const [showManualBet, setShowManualBet] = useState(false);
+  // 🔥 FIX (capturas 3-dic): altura REAL del panel de acciones para posicionar
+  // las cartas fijas del móvil encima de él (el bottom fijo de 172px las dejaba
+  // DETRÁS del panel en teléfonos con panel más alto → cartas invisibles)
+  const [panelH, setPanelH] = useState(176);
+  const actionPanelRef = useRef(null);
+  useEffect(() => {
+    const el = actionPanelRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setPanelH(el.getBoundingClientRect().height || 176);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure); };
+  }, []);
   const [userBalance, setUserBalance] = useState(0);
   const [turnTime, setTurnTime] = useState(50);
   const [showdownData, setShowdownData] = useState(null);
@@ -1283,8 +1305,9 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         )}
       </div>
 
-      {/* ALERTAS CENTRALES */}
-      <div style={{ position: 'absolute', top: '80px', width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', zIndex: 50, pointerEvents: 'none' }}>
+      {/* ALERTAS CENTRALES — 🔥 FIX móvil: antes top 80px y el banner "Ganó:"
+          quedaba solapado por la caja de información (top-derecha) */}
+      <div style={{ position: 'absolute', top: isMobile ? '196px' : '80px', width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', zIndex: 50, pointerEvents: 'none' }}>
         {error && <span style={{ color: '#fff', fontWeight: 'bold', background: 'rgba(211, 47, 47, 0.9)', padding: '5px 15px', borderRadius: '15px' }}>{error}</span>}
         {winnerMsg && <span style={{ color: '#000', fontWeight: 'bold', background: 'rgba(0, 230, 118, 0.9)', padding: '5px 15px', borderRadius: '15px' }}>{winnerMsg}</span>}
         {blindMsg && <span style={{ color: '#fff', fontWeight: 'bold', background: 'rgba(59, 130, 246, 0.9)', padding: '5px 15px', borderRadius: '15px' }}>{blindMsg}</span>}
@@ -1517,19 +1540,13 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                 </div>
 
                 {player && player.currentBet > 0 && (
-                  /* 🔥 VISUAL (estilo Governor of Poker): fichas + píldora oscura
-                     con el monto de la apuesta, bien legible sobre el paño */
-                  <div style={{ position: 'absolute', ...betPos, zIndex: 15, display: 'flex', alignItems: 'center', gap: isMobile ? '3px' : '6px' }}>
+                  /* 🔥 VISUAL (estilo Governor of Poker): fichas + UNA píldora
+                     oscura con el monto (la píldora integrada de ChipStack,
+                     debajo de las fichas). La píldora extra a la derecha se
+                     eliminó: se duplicaba el monto ("10 / 10") y quedaba
+                     oculta tras la caja de nombre o el avatar del asiento. */
+                  <div style={{ position: 'absolute', ...betPos, zIndex: 15 }}>
                     <ChipStack amount={player.currentBet} small={isMobile} />
-                    <div style={{
-                      background: 'linear-gradient(180deg, rgba(20,20,20,0.96), rgba(10,10,10,0.96))',
-                      border: '1px solid rgba(245,230,99,0.45)',
-                      color: '#F5E663', fontWeight: '900',
-                      fontSize: isMobile ? '0.7rem' : '0.95rem',
-                      padding: isMobile ? '1px 7px' : '3px 10px',
-                      borderRadius: '12px', whiteSpace: 'nowrap',
-                      boxShadow: '0 3px 8px rgba(0,0,0,0.8)',
-                    }}>{player.currentBet}</div>
                   </div>
                 )}
               </div>
@@ -1616,7 +1633,10 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         return createPortal(
         <div style={{
           position: 'fixed',
-          bottom: isMyTurn ? '228px' : '172px',
+          // 🔥 FIX: bottom calculado con la altura REAL del panel de acciones
+          // (antes fijo 172/228px → en el teléfono real el panel era más alto
+          // y las cartas + insignia quedaban ocultas DETRÁS de él)
+          bottom: panelH + (isMyTurn ? 80 : 32),
           left: isMyTurn ? '10px' : '50%',
           transform: isMyTurn ? 'none' : 'translateX(-50%)',
           display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '5px',
@@ -1649,7 +1669,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
       })()}
 
       {/* PANEL DE APUESTAS */}
-      <div className="action-panel" style={{ position: 'absolute', bottom: isMobile ? 0 : '20px', right: isMobile ? 0 : '20px', left: isMobile ? 0 : 'auto', zIndex: 100, display: 'flex', flexDirection: 'column', gap: isMobile ? '6px' : '8px', width: isMobile ? '100%' : '360px', padding: isMobile ? '8px 10px calc(8px + env(safe-area-inset-bottom))' : '0', background: isMobile ? '#0B1220' : 'transparent', borderTop: isMobile ? '2px solid #2d3748' : 'none', borderRadius: isMobile ? '14px 14px 0 0' : '0' }}>
+      <div ref={actionPanelRef} className="action-panel" style={{ position: 'absolute', bottom: isMobile ? 0 : '20px', right: isMobile ? 0 : '20px', left: isMobile ? 0 : 'auto', zIndex: 100, display: 'flex', flexDirection: 'column', gap: isMobile ? '6px' : '8px', width: isMobile ? '100%' : '360px', padding: isMobile ? '8px 10px calc(8px + env(safe-area-inset-bottom))' : '0', background: isMobile ? '#0B1220' : 'transparent', borderTop: isMobile ? '2px solid #2d3748' : 'none', borderRadius: isMobile ? '14px 14px 0 0' : '0' }}>
 
         {isHandInProgress && !isBroke && mySeatIndex !== -1 && !isSpectatorMode && (
           <div style={{ display: 'flex', gap: '4px', justifyContent: isMobile ? 'center' : 'flex-end', flexWrap: isMobile ? 'nowrap' : 'wrap' }}>
