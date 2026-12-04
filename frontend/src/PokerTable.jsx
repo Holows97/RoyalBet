@@ -326,7 +326,7 @@ const PlayingCard = ({ cardString, width = '100px', height = '140px', style = {}
                 {/* pips inferiores ELIMINADOS: estilo GoP — solo rank+suit
                     arriba-izquierda + figura central */}
                 {!isTiny && (
-                  <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', fontSize: isSmall ? '1.05rem' : '2.9rem', opacity: 0.85 }}>{suit}</div>
+                  <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', fontSize: isSmall ? '1.15rem' : '2.9rem', opacity: 0.85 }}>{suit}</div>
                 )}
               </>
             )}
@@ -364,19 +364,29 @@ const PotDisplay = ({ amount, isMobile }) => {
   return (
     <div style={{
       display: 'flex', alignItems: 'center', gap: isMobile ? '6px' : '10px',
+      flexDirection: isMobile ? 'column' : 'row',
       background: 'linear-gradient(180deg, rgba(17,17,17,0.97), rgba(10,10,10,0.97))',
-      padding: isMobile ? '3px 10px' : '5px 16px',
-      borderRadius: '18px', border: '1px solid rgba(245,230,99,0.45)',
+      padding: isMobile ? '4px 18px' : '5px 16px',
+      borderRadius: isMobile ? '16px' : '18px', border: '1px solid rgba(245,230,99,0.45)',
       boxShadow: '0 4px 10px rgba(0,0,0,0.8)',
     }}>
-      {chipCount > 0 && (
+      {/* 🔥 CLUBGG (refs 4-dic): en móvil el pot es una píldora vertical
+          "Bote total / monto" sin fichas dentro; escritorio conserva fichas */}
+      {chipCount > 0 && !isMobile && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
           {rows.map((row, r) => (
             <div key={r} style={{ display: 'flex', alignItems: 'center' }}>{row}</div>
           ))}
         </div>
       )}
-      <span style={{ color: '#F5E663', fontWeight: 'bold', fontSize: isMobile ? '0.85rem' : '1.2rem', whiteSpace: 'nowrap' }}>Pot: {amount}</span>
+      {isMobile ? (
+        <>
+          <span style={{ color: '#9fb3c8', fontWeight: 'bold', fontSize: '0.6rem', letterSpacing: '0.5px', whiteSpace: 'nowrap' }}>Bote total</span>
+          <span style={{ color: '#F5E663', fontWeight: '900', fontSize: '0.95rem', whiteSpace: 'nowrap', marginTop: '-3px' }}>{amount}</span>
+        </>
+      ) : (
+        <span style={{ color: '#F5E663', fontWeight: 'bold', fontSize: '1.2rem', whiteSpace: 'nowrap' }}>Pot: {amount}</span>
+      )}
     </div>
   );
 };
@@ -455,9 +465,9 @@ const Icons = {
 const SEAT_COUNT = 9;
 
 const seatPositions = [
-  // 🔥 VISUAL: el asiento 0 (el mío) sube a -4% para que las cartas en mano
-  // no se corten contra el borde inferior de la pantalla
-  { bottom: '-4%', left: '50%', transform: 'translateX(-50%)' },
+  // 🔥 VISUAL: el asiento 0 (el mío) sube para que las cartas grandes queden
+  // SOBRE el paño (estilo GoP) en vez de colgar fuera de la mesa
+  { bottom: '8%', left: '50%', transform: 'translateX(-50%)' },
   { bottom: '0%',   right: '20%' },
   { bottom: '20%',  right: '0%' },
   { top: '20%',     right: '0%' },
@@ -488,28 +498,32 @@ const betPositions = [
 // así mis cartas nunca tapan mi avatar ni mi nombre. Los rivales completan el
 // círculo dejando libre la franja inferior.
 const mobileSeatPositions = [
-  { top: '-4%',    left: '50%', transform: 'translateX(-50%)' }, // 0 · YO (arriba-centro)
-  { top: '0%',     right: '24%' },
-  { top: '20%',    right: '3%' },
-  { top: '40%',    right: '3%' },
-  { bottom: '6%',  right: '16%' },
-  { bottom: '2%',  left: '50%', transform: 'translateX(-50%)' }, // rival abajo-centro (nombre sobre el avatar)
-  { bottom: '6%',  left: '16%' },
-  { top: '40%',    left: '3%' },
-  { top: '20%',    left: '3%' },
+  // 🔥 CLUBGG (refs WhatsApp 4-dic): MI asiento pasa a ABAJO-IZQUIERDA (solo la
+  // caja de nombre/fichas; mis cartas viven en el holder fijo junto al borde),
+  // y los rivales ocupan el arco superior y los laterales dejando libre mi
+  // esquina inferior-izquierda — como en las capturas de ClubGG.
+  { bottom: '2%',  left: '46%' },                                 // 0 · YO (abajo, a la derecha del holder)
+  { top: '0%',     right: '24%' },                                // 1
+  { top: '20%',    right: '3%' },                                 // 2
+  { top: '42%',    right: '3%' },                                 // 3
+  { top: '64%',    right: '3%' },                                 // 4
+  { bottom: '8%',  right: '22%' },                                // 5 (nombre sobre el avatar)
+  { top: '64%',    left: '3%' },                                  // 6
+  { top: '42%',    left: '3%' },                                  // 7
+  { top: '20%',    left: '3%' },                                  // 8
 ];
 const mobileBetPositions = [
-  // 🔥 FIX: posiciones medidas para NO caer detrás de las cajas de nombre,
-  // avatares ni abanicos de cartas (z del asiento 20 > apuesta 15):
-  { top: '24%',    left: '14%' },                              // apuesta del YO (v0): izquierda de mi nombre
-  { top: '14%',    right: '28%' },                             // v1: bajo su nombre ✓
-  { top: '44%',    right: '34%' },                             // v2: hacia el centro, libre del fan
-  { top: '54%',    right: '26%' },                             // v3: entre avatar y centro
-  { top: '66%',    right: '38%' },                             // v4: sobre su avatar, hacia el centro
-  { bottom: '18%', left: '50%', transform: 'translateX(-50%)' },// v5: sobre su avatar
-  { top: '66%',    left: '30%' },                              // v6 (espejo de v4)
-  { top: '54%',    left: '26%' },                              // v7 (espejo de v3)
-  { top: '44%',    left: '34%' },                              // v8 (espejo de v2)
+  // 🔥 CLUBGG: re-mapeadas a los nuevos asientos (ninguna cae tras caja de
+  // nombre, avatar, abanico de cartas ni sobre el pot — verificado 360×800)
+  { bottom: '30%', left: '26%' },                                 // apuesta del YO (v0, abajo-izquierda)
+  { top: '12%',    right: '28%' },                                // v1: bajo su nombre ✓
+  { top: '44%',    right: '34%' },                                // v2: hacia el centro ✓
+  { top: '54%',    right: '26%' },                                // v3 ✓
+  { top: '56%',    right: '30%' },                                // v4: entre su avatar y el centro
+  { bottom: '30%', right: '34%' },                                // v5: sobre su avatar, hacia el centro
+  { top: '56%',    left: '30%' },                                 // v6 (espejo de v4)
+  { top: '54%',    left: '26%' },                                 // v7 (espejo de v3)
+  { top: '44%',    left: '34%' },                                 // v8 (espejo de v2)
 ];
 
 // ============================================================
@@ -1431,8 +1445,9 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                   {player ? (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: player.status === 'folded' ? 0.4 : 1, transition: 'all 0.2s' }}>
 
-                      {/* Cartas boca abajo de los rivales (2 en Hold'em/Short Deck, 4 en Omaha) */}
-                      {(!isMe && isHandInProgress && player.status !== 'folded' && player.chips > 0) && (
+                      {/* Cartas boca abajo de los rivales (2 en Hold'em/Short Deck, 4 en Omaha)
+                          🔥 CLUBGG: nunca en MI asiento (mis cartas viven en el holder) */}
+                      {(!isMe && realIndex !== mySeatIndex && isHandInProgress && player.status !== 'folded' && player.chips > 0) && (
                         <div style={{ position: 'absolute', top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
                           {rivalHiddenCards.map((_, i) => (
                             <PlayingCard key={i} hidden width={isMobile ? '20px' : '32px'} height={isMobile ? '30px' : '46px'}
@@ -1458,6 +1473,11 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                       )}
 
                       <div style={{ position: 'relative', order: nameAbove ? 2 : 0 }}>
+                        {/* 🔥 CLUBGG: en móvil MI asiento no muestra avatar ni
+                            anillo de turno — solo la caja de nombre/fichas
+                            (como las refs: holder de cartas + info debajo) */}
+                        {!(isMobile && isMe) && (
+                        <>
                         <div style={{
                           width: isMobile ? '52px' : '80px', height: isMobile ? '52px' : '80px', borderRadius: '50%', background: '#111',
                           border: isWinner ? '3px solid #e2b04a' : (isTurn ? '3px solid #7CFF00' : '3px solid #333'),
@@ -1472,6 +1492,8 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                           <svg style={{ position: 'absolute', top: '-5px', left: '-5px', width: isMobile ? '62px' : '90px', height: isMobile ? '62px' : '90px', transform: 'rotate(-90deg)', zIndex: 3 }}>
                             <circle cx={isMobile ? 31 : 45} cy={isMobile ? 31 : 45} r={isMobile ? 28 : 41} stroke="#7CFF00" strokeWidth="4" fill="none" strokeDasharray={isMobile ? 176 : 257} strokeDashoffset={(isMobile ? 176 : 257) - (turnTime / 50) * (isMobile ? 176 : 257)} style={{ transition: 'stroke-dashoffset 1s linear', filter: 'drop-shadow(0 0 5px #7CFF00)' }} />
                           </svg>
+                        )}
+                        </>
                         )}
 
                         {realIndex === state.dealerIndex && (
@@ -1628,17 +1650,14 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         const myBest = (isHandInProgress && state.communityCards.length >= 3)
           ? getBestHandFrontend(myCards, state.communityCards, gameType)
           : null;
-        // 🔥 PORTAL al body: garantiza que cartas + insignia queden SIEMPRE
-        // encima de los asientos (un stacking context ancestro las tapaba)
+        // 🔥 CLUBGG (refs 4-dic): PORTAL al body — holder de cartas en abanico
+        // fijado a la ESQUINA INFERIOR-IZQUIERDA (como ClubGG), siempre sobre el
+        // panel de acciones (bottom calculado con su altura real)
         return createPortal(
         <div style={{
           position: 'fixed',
-          // 🔥 FIX: bottom calculado con la altura REAL del panel de acciones
-          // (antes fijo 172/228px → en el teléfono real el panel era más alto
-          // y las cartas + insignia quedaban ocultas DETRÁS de él)
-          bottom: panelH + (isMyTurn ? 80 : 32),
-          left: isMyTurn ? '10px' : '50%',
-          transform: isMyTurn ? 'none' : 'translateX(-50%)',
+          bottom: panelH + 10,
+          left: '10px',
           display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '5px',
           zIndex: 9999, transition: 'bottom 0.2s ease'
         }}>
@@ -1648,10 +1667,20 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
               {myBest.cards.map((c, i) => <PlayingCard key={i} cardString={c} width="16px" height="22px" />)}
             </div>
           )}
-          <div style={{ display: 'flex', gap: myCards.length > 2 ? '3px' : '5px' }}>
+          {/* Holder estilo ClubGG: bandeja oscura con las cartas en abanico */}
+          <div style={{
+            display: 'flex', alignItems: 'flex-end',
+            background: 'rgba(13, 18, 30, 0.92)',
+            padding: '8px 10px 7px', borderRadius: '14px',
+            border: '1px solid rgba(212, 175, 55, 0.55)',
+            boxShadow: '0 6px 16px rgba(0,0,0,0.75)'
+          }}>
             {myCards.map((c, i, arr) => (
               <PlayingCard key={i} cardString={c} width={arr.length > 2 ? '40px' : '48px'} height={arr.length > 2 ? '58px' : '68px'}
-                style={{ transform: `rotate(${(i - (arr.length - 1) / 2) * 3}deg)` }} animate={true} />
+                style={{
+                  transform: `rotate(${(i - (arr.length - 1) / 2) * 7}deg)`,
+                  marginLeft: i > 0 ? '-8px' : '0', zIndex: i
+                }} animate={true} />
             ))}
           </div>
           {isOmaha && !isMyTurn && (
