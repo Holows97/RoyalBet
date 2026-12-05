@@ -465,9 +465,10 @@ const Icons = {
 const SEAT_COUNT = 9;
 
 const seatPositions = [
-  // 🔥 VISUAL: el asiento 0 (el mío) sube para que las cartas grandes queden
-  // SOBRE el paño (estilo GoP) en vez de colgar fuera de la mesa
-  { bottom: '8%', left: '50%', transform: 'translateX(-50%)' },
+  // 🔥 VISUAL (4-dic PM): el asiento 0 (el mío) BAJA al borde inferior del paño
+  // — las cartas cuelgan sobre el borde de madera, bien visibles (petición
+  // del usuario: "bajar aún más las cartas")
+  { bottom: '-2%', left: '50%', transform: 'translateX(-50%)' },
   { bottom: '0%',   right: '20%' },
   { bottom: '20%',  right: '0%' },
   { top: '20%',     right: '0%' },
@@ -502,7 +503,7 @@ const mobileSeatPositions = [
   // caja de nombre/fichas; mis cartas viven en el holder fijo junto al borde),
   // y los rivales ocupan el arco superior y los laterales dejando libre mi
   // esquina inferior-izquierda — como en las capturas de ClubGG.
-  { bottom: '2%',  left: '46%' },                                 // 0 · YO (abajo, a la derecha del holder)
+  { bottom: '12%', left: '40%' },                                 // 0 · YO (sobre el panel, derecha del holder)
   { top: '0%',     right: '24%' },                                // 1
   { top: '20%',    right: '3%' },                                 // 2
   { top: '42%',    right: '3%' },                                 // 3
@@ -510,7 +511,7 @@ const mobileSeatPositions = [
   { bottom: '8%',  right: '22%' },                                // 5 (nombre sobre el avatar)
   { top: '64%',    left: '3%' },                                  // 6
   { top: '42%',    left: '3%' },                                  // 7
-  { top: '20%',    left: '3%' },                                  // 8
+  { top: '10%',    left: '34%' },                                 // 8 (arco superior-izquierdo, junto a la insignia)
 ];
 const mobileBetPositions = [
   // 🔥 CLUBGG: re-mapeadas a los nuevos asientos (ninguna cae tras caja de
@@ -524,6 +525,32 @@ const mobileBetPositions = [
   { top: '56%',    left: '30%' },                                 // v6 (espejo de v4)
   { top: '54%',    left: '26%' },                                 // v7 (espejo de v3)
   { top: '44%',    left: '34%' },                                 // v8 (espejo de v2)
+];
+
+// 🔥 (4-dic PM): ABANICOS ORIENTADOS AL CENTRO — las cartas ocultas de cada
+// rival se colocan ENTRE su avatar y el centro de la mesa (no encima), para
+// que con 9 jugadores nunca se superpongan con el avatar del vecino.
+const mobileFanOffsets = [
+  { top: '-20px', left: '50%', transform: 'translateX(-50%)' },   // v0 (yo: sin abanico, por si acaso)
+  { top: '80px',  left: '50%', transform: 'translateX(-50%)' },   // v1 (arriba) → hacia el centro, tras su nombre
+  { right: '54px', top: '50%', transform: 'translateY(-50%)' },   // v2 (derecha) → hacia el centro
+  { right: '54px', top: '50%', transform: 'translateY(-50%)' },   // v3 (derecha)
+  { right: '54px', top: '50%', transform: 'translateY(-50%)' },   // v4 (derecha-baja)
+  { top: '-46px', left: '50%', transform: 'translateX(-50%)' },   // v5 (abajo, nombre arriba) → por encima del nombre
+  { left: '54px',  top: '50%', transform: 'translateY(-50%)' },   // v6 (izquierda-baja)
+  { left: '54px',  top: '50%', transform: 'translateY(-50%)' },   // v7 (izquierda)
+  { top: '80px',  left: '50%', transform: 'translateX(-50%)' },   // v8 (arco sup-izq) → hacia el centro, tras su nombre
+];
+const desktopFanOffsets = [
+  { top: '-40px', left: '50%', transform: 'translateX(-50%)' },   // v0 (yo, abajo) → al centro
+  { top: '-40px', left: '50%', transform: 'translateX(-50%)' },   // v1 (abajo-derecha)
+  { right: '80px', top: '50%', transform: 'translateY(-50%)' },   // v2 (derecha)
+  { right: '80px', top: '50%', transform: 'translateY(-50%)' },   // v3 (derecha-alta)
+  { top: '110px', left: '50%', transform: 'translateX(-50%)' },   // v4 (arriba-derecha) → tras su nombre
+  { top: '110px', left: '50%', transform: 'translateX(-50%)' },   // v5 (arriba-centro)
+  { top: '110px', left: '50%', transform: 'translateX(-50%)' },   // v6 (arriba-izquierda)
+  { left: '80px',  top: '50%', transform: 'translateY(-50%)' },   // v7 (izquierda-alta)
+  { left: '80px',  top: '50%', transform: 'translateY(-50%)' },   // v8 (izquierda)
 ];
 
 // ============================================================
@@ -650,6 +677,8 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
   const [chatMessages, setChatMessages] = useState([{ user: 'Sistema', text: 'Bienvenido a RoyalBET.', type: 'system' }]);
   const [chatInput, setChatInput] = useState('');
   const [handHistory, setHandHistory] = useState(null);
+  // 🔥 (4-dic PM): HISTORIAL COMPLETO — lista acumulada de las manos terminadas
+  const [handHistoryList, setHandHistoryList] = useState([]);
   const chatEndRef = useRef(null);
   const [showBuyInModal, setShowBuyInModal] = useState(false);
   const [selectedSeat, setSelectedSeat] = useState(null);
@@ -930,7 +959,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
     socket.on('errorMsg', (msg) => { setError(msg); setTimeout(() => setError(''), 4000); });
     socket.on('blindIncreasePending', (data) => { setBlindMsg(data.message); setTimeout(() => setBlindMsg(''), 5000); });
     socket.on('blindLevelUp', (data) => { setBlindMsg(`¡Nuevo Nivel! Ciegas: ${data.smallBlind}/${data.bigBlind} NTX-20`); setTimeout(() => setBlindMsg(''), 5000); });
-    socket.on('showdownResult', (r) => { setWinnerMsg(`🏆 Ganó: ${r.winners.map(x => x.username).join(', ')}`); setShowdownData(r); });
+    socket.on('showdownResult', (r) => { setWinnerMsg(`🏆 Ganó: ${r.winners.map(x => x.username).join(', ')}`); setShowdownData(r); setHandHistoryList(prev => [{ num: prev.length + 1, pot: r.pot ?? state.pot, winners: r.winners, community: state.communityCards }, ...prev].slice(0, 50)); });
     socket.on('handWon', (r) => setWinnerMsg(`🏆 Ganó: ${r.winners.join(', ')}`));
     socket.on('countdown_start', (msg) => setError(msg));
     socket.on('countdown_cancel', (msg) => setError(msg));
@@ -1194,8 +1223,9 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
       {/* 🎉 CONFETTI si gano el showdown */}
       {isShowdown && iAmWinner && animationsEnabled && <Confetti />}
 
-      {/* HEADER IZQUIERDO: HAMBURGUESA + MUTE + CHAT (MÓVIL) + BOTÓN ESPECTADOR / SALIR */}
-      <div className="top-left-menu" style={{ position: 'absolute', left: isMobile ? '8px' : '15px', top: isMobile ? '8px' : '20px', display: 'flex', alignItems: 'center', gap: '8px', zIndex: 100, maxWidth: 'calc(100vw - 130px)', flexWrap: 'wrap' }}>
+      {/* HEADER IZQUIERDO: HAMBURGUESA + MUTE + CHAT (MÓVIL) + BOTÓN ESPECTADOR / SALIR
+          🔥 (4-dic PM): baja por debajo de la barra superior completa */}
+      <div className="top-left-menu" style={{ position: 'absolute', left: isMobile ? '8px' : '15px', top: isMobile ? '50px' : '58px', display: 'flex', alignItems: 'center', gap: '8px', zIndex: 100, maxWidth: 'calc(100vw - 130px)', flexWrap: 'wrap' }}>
         <div
           onClick={() => setIsSidebarOpen(true)}
           style={{ width: isMobile ? '36px' : '40px', height: isMobile ? '36px' : '40px', borderRadius: '50%', background: 'rgba(30,30,30,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', color: '#fff', transition: '0.2s', border: '1px solid #444' }}
@@ -1285,38 +1315,42 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         </div>
       )}
 
-      {/* INFO DE LA MESA */}
-      <div className="table-info-box" style={{ position: 'absolute', top: isMobile ? '8px' : '20px', right: isMobile ? '8px' : '20px', background: '#0B1220', border: '1px solid #D4AF37', borderRadius: '10px', padding: isMobile ? '5px 10px' : '10px 20px', zIndex: 100, textAlign: 'right', maxWidth: '46vw' }}>
-        <h2 style={{ margin: 0, color: '#D4AF37', fontSize: isMobile ? '0.9rem' : '1.2rem', fontWeight: '900' }}>RoyalBET</h2>
-        <div className="blinds" style={{ color: '#fff', fontSize: isMobile ? '0.66rem' : '0.9rem', marginTop: '3px' }}>
-          {tableName} <span style={{ color: '#00e676', marginLeft: '6px' }}>
-            {isTournament
-              ? `Nv.${state.blindLevel || 1} · ${state.smallBlind}/${state.bigBlind}`
-              : isPractice ? 'Freeroll' : `${state.smallBlind}/${state.bigBlind} NTX-20`}
+      {/* INFO DE LA MESA
+          🔥 (4-dic PM): BARRA SUPERIOR COMPLETA — el banner ya no es un cuadro
+          en la esquina: ocupa TODO el ancho superior (nombre a la izquierda,
+          variante + ciegas + jugadores + reloj a la derecha) */}
+      <div className="table-info-box" style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', background: 'linear-gradient(180deg, rgba(11,18,32,0.97), rgba(7,11,22,0.97))', borderBottom: '1px solid rgba(212,175,55,0.55)', boxShadow: '0 4px 14px rgba(0,0,0,0.6)', padding: isMobile ? '5px 12px' : '8px 18px' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', minWidth: 0 }}>
+          <h2 style={{ margin: 0, color: '#D4AF37', fontSize: isMobile ? '0.9rem' : '1.2rem', fontWeight: '900', whiteSpace: 'nowrap' }}>RoyalBET</h2>
+          <span style={{ color: '#9fb3c8', fontSize: isMobile ? '0.62rem' : '0.82rem', fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tableName}</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '14px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <span style={{
+            padding: isMobile ? '1px 7px' : '2px 10px', borderRadius: '10px',
+            fontSize: isMobile ? '0.58rem' : '0.72rem', fontWeight: 'bold',
+            background: isOmaha ? 'rgba(59,130,246,0.18)' : (isShortDeck ? 'rgba(168,85,247,0.18)' : 'rgba(0,230,118,0.12)'),
+            border: isOmaha ? '1px solid rgba(59,130,246,0.55)' : (isShortDeck ? '1px solid rgba(168,85,247,0.55)' : '1px solid rgba(0,230,118,0.45)'),
+            color: isOmaha ? '#60a5fa' : (isShortDeck ? '#c084fc' : '#00e676'),
+            letterSpacing: '0.4px', whiteSpace: 'nowrap'
+          }}>
+            {gameTypeLabel}
           </span>
+          <span style={{ color: '#fff', fontSize: isMobile ? '0.62rem' : '0.85rem', whiteSpace: 'nowrap' }}>
+            {isTournament
+              ? <span style={{ color: '#00e676' }}>Nv.{state.blindLevel || 1} · {state.smallBlind}/{state.bigBlind}</span>
+              : isPractice ? <span style={{ color: '#00e676' }}>Freeroll</span> : <span style={{ color: '#00e676' }}>{state.smallBlind}/{state.bigBlind} NTX-20</span>}
+          </span>
+          <span className="players" style={{ color: '#aaa', fontSize: isMobile ? '0.6rem' : '0.8rem', whiteSpace: 'nowrap' }}>
+            {isTournament
+              ? `Vivos: ${state.seats.filter(p => p !== null && p.chips > 0).length}`
+              : `👥 ${state.seats.filter(p => p).length} / ${state.seats.length}`}
+          </span>
+          {isMyTurn && (
+            <span style={{ color: turnTime > 15 ? '#00e676' : '#ef4444', fontSize: isMobile ? '0.85rem' : '1.1rem', fontWeight: 'bold', animation: turnTime <= 10 ? 'pulse-ring 1s infinite' : 'none' }}>
+              ⏱️ {turnTime}s
+            </span>
+          )}
         </div>
-        {/* 🔥 REGLAS: badge con la variante jugada en esta mesa */}
-        <div style={{
-          display: 'inline-block', marginTop: isMobile ? '3px' : '6px',
-          padding: isMobile ? '1px 7px' : '2px 10px', borderRadius: '10px',
-          fontSize: isMobile ? '0.58rem' : '0.72rem', fontWeight: 'bold',
-          background: isOmaha ? 'rgba(59,130,246,0.18)' : (isShortDeck ? 'rgba(168,85,247,0.18)' : 'rgba(0,230,118,0.12)'),
-          border: isOmaha ? '1px solid rgba(59,130,246,0.55)' : (isShortDeck ? '1px solid rgba(168,85,247,0.55)' : '1px solid rgba(0,230,118,0.45)'),
-          color: isOmaha ? '#60a5fa' : (isShortDeck ? '#c084fc' : '#00e676'),
-          letterSpacing: '0.4px'
-        }}>
-          {gameTypeLabel}
-        </div>
-        <div className="players" style={{ color: '#aaa', fontSize: isMobile ? '0.6rem' : '0.8rem', marginTop: '2px' }}>
-          {isTournament
-            ? `Vivos: ${state.seats.filter(p => p !== null && p.chips > 0).length}`
-            : `Jugadores: ${state.seats.filter(p => p).length} / ${state.seats.length}`}
-        </div>
-        {isMyTurn && (
-          <div style={{ color: turnTime > 15 ? '#00e676' : '#ef4444', fontSize: isMobile ? '0.9rem' : '1.2rem', fontWeight: 'bold', marginTop: '3px', animation: turnTime <= 10 ? 'pulse-ring 1s infinite' : 'none' }}>
-            ⏱️ {turnTime}s
-          </div>
-        )}
       </div>
 
       {/* ALERTAS CENTRALES — 🔥 FIX móvil: antes top 80px y el banner "Ganó:"
@@ -1446,9 +1480,10 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: player.status === 'folded' ? 0.4 : 1, transition: 'all 0.2s' }}>
 
                       {/* Cartas boca abajo de los rivales (2 en Hold'em/Short Deck, 4 en Omaha)
-                          🔥 CLUBGG: nunca en MI asiento (mis cartas viven en el holder) */}
+                          🔥 CLUBGG: nunca en MI asiento (mis cartas viven en el holder)
+                          🔥 (4-dic PM): orientadas AL CENTRO de la mesa */}
                       {(!isMe && realIndex !== mySeatIndex && isHandInProgress && player.status !== 'folded' && player.chips > 0) && (
-                        <div style={{ position: 'absolute', top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
+                        <div style={{ position: 'absolute', ...((isMobile ? mobileFanOffsets : desktopFanOffsets)[visualIndex] || { top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)' }), display: 'flex', zIndex: 3 }}>
                           {rivalHiddenCards.map((_, i) => (
                             <PlayingCard key={i} hidden width={isMobile ? '20px' : '32px'} height={isMobile ? '30px' : '46px'}
                               style={{
@@ -1459,9 +1494,10 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                         </div>
                       )}
 
-                      {/* Cartas reveladas en el Showdown (se reparten en abanico, 2 o 4) */}
+                      {/* Cartas reveladas en el Showdown (se reparten en abanico, 2 o 4)
+                          🔥 (4-dic PM): misma orientación al centro */}
                       {(isShowdown && showdownPlayer) && (
-                        <div style={{ position: 'absolute', top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)', display: 'flex', zIndex: 3 }}>
+                        <div style={{ position: 'absolute', ...((isMobile ? mobileFanOffsets : desktopFanOffsets)[visualIndex] || { top: isMobile ? '-24px' : '-40px', left: '50%', transform: 'translateX(-50%)' }), display: 'flex', zIndex: 3 }}>
                           {showdownPlayer.cards.map((c, i, arr) => (
                             <PlayingCard key={i} cardString={c} width={isMobile ? '20px' : '32px'} height={isMobile ? '30px' : '46px'}
                               style={{
@@ -1583,14 +1619,37 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
 
         <button onClick={() => { setIsHistoryOpen(!isHistoryOpen); setIsChatOpen(false); }} style={{ alignSelf: 'flex-start', background: '#0B1220', color: '#fff', border: '1px solid #333', padding: '6px 12px', borderRadius: '5px', cursor: 'pointer', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}>📜 Historial</button>
 
-        {isHistoryOpen && handHistory && (
+        {isHistoryOpen && (handHistoryList.length > 0 || handHistory) && (
           <div style={{ width: '300px', background: '#0B1220', border: '1px solid #333', borderRadius: '8px', display: 'flex', flexDirection: 'column', boxShadow: '0 10px 30px rgba(0,0,0,0.9)' }}>
             <div style={{ padding: '10px 15px', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1B1C24', borderTopLeftRadius: '8px', borderTopRightRadius: '8px' }}>
-              <h4 style={{ margin: 0, color: '#D4AF37', fontSize: '0.9rem', fontWeight: 'bold' }}>Última Mano</h4>
+              <h4 style={{ margin: 0, color: '#D4AF37', fontSize: '0.9rem', fontWeight: 'bold' }}>Manos anteriores</h4>
               <button onClick={() => setIsHistoryOpen(false)} style={{ background: 'transparent', border: 'none', color: '#888', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
             </div>
-            <div style={{ padding: '10px', maxHeight: '200px', overflowY: 'auto' }}>
-              {handHistory.winners && handHistory.winners.map((w, idx) => (
+            <div style={{ padding: '10px', maxHeight: '260px', overflowY: 'auto' }}>
+              {/* 🔥 (4-dic PM): LISTA COMPLETA de manos terminadas (la más nueva primero) */}
+              {handHistoryList.map((h, idx) => (
+                <div key={idx} style={{ background: 'rgba(212, 175, 55, 0.07)', padding: '7px 8px', borderRadius: '6px', marginBottom: '6px', border: '1px solid rgba(212, 175, 55, 0.25)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                    <span style={{ color: '#9fb3c8', fontSize: '0.7rem', fontWeight: 'bold' }}>Mano #{h.num}</span>
+                    <span style={{ color: '#D4AF37', fontSize: '0.72rem', fontWeight: 'bold' }}>Bote {h.pot}</span>
+                  </div>
+                  {h.community && h.community.length > 0 && (
+                    <div style={{ display: 'flex', gap: '2px', marginBottom: '4px' }}>
+                      {h.community.map((c, i) => <PlayingCard key={i} cardString={c} width="16px" height="22px" />)}
+                    </div>
+                  )}
+                  {h.winners && h.winners.map((w, wIdx) => (
+                    <div key={wIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                      <span style={{ color: '#D4AF37', fontSize: '0.78rem', fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>🏆 {w.username}{w.combo ? ` · ${w.combo.name || ''}` : ''}</span>
+                      <div style={{ display: 'flex', gap: '2px', background: 'rgba(0,0,0,0.5)', padding: '2px 4px', borderRadius: '4px' }}>
+                        {w.cards && w.cards.map((c, i) => <PlayingCard key={i} cardString={c} width="15px" height="21px" />)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {/* Mano en curso / fallback: la última recibida por evento */}
+              {handHistoryList.length === 0 && handHistory && handHistory.winners && handHistory.winners.map((w, idx) => (
                 <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(212, 175, 55, 0.1)', padding: '8px', borderRadius: '6px', marginBottom: '5px', border: '1px solid rgba(212, 175, 55, 0.3)' }}>
                   <span style={{ color: '#D4AF37', fontSize: '0.85rem', fontWeight: 'bold' }}>🏆 {w.username}</span>
                   <div style={{ display: 'flex', gap: '4px', background: 'rgba(0,0,0,0.5)', padding: '3px 6px', borderRadius: '4px' }}>
@@ -1653,7 +1712,22 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
         // 🔥 CLUBGG (refs 4-dic): PORTAL al body — holder de cartas en abanico
         // fijado a la ESQUINA INFERIOR-IZQUIERDA (como ClubGG), siempre sobre el
         // panel de acciones (bottom calculado con su altura real)
-        return createPortal(
+        // 🔥 (4-dic PM): la INSIGNIA va FIJA arriba-izquierda (zona libre que
+        // pidió el usuario, junto al asiento del arco superior-izquierdo);
+        // el HOLDER de cartas sigue abajo-izquierda sobre el panel
+        return (
+        <>
+        {myBest && createPortal(
+        <div style={{
+          position: 'fixed', top: 130, left: 8, zIndex: 9999,
+          display: 'flex', alignItems: 'center', gap: '1px', background: 'rgba(20, 20, 20, 0.95)', padding: '2px 5px', borderRadius: '5px', border: '1px solid rgba(255,215,0,0.5)', boxShadow: '0 4px 8px rgba(0,0,0,0.8)'
+        }}>
+          <span style={{ color: '#F5E663', fontWeight: '900', fontSize: '0.62rem', padding: '0 4px', whiteSpace: 'nowrap' }}>{myBest.name}</span>
+          {myBest.cards.map((c, i) => <PlayingCard key={i} cardString={c} width="16px" height="22px" />)}
+        </div>,
+        document.body
+        )}
+        {createPortal(
         <div style={{
           position: 'fixed',
           bottom: panelH + 10,
@@ -1661,12 +1735,6 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
           display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '5px',
           zIndex: 9999, transition: 'bottom 0.2s ease'
         }}>
-          {myBest && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1px', background: 'rgba(20, 20, 20, 0.95)', padding: '2px 5px', borderRadius: '5px', border: '1px solid rgba(255,215,0,0.5)', boxShadow: '0 4px 8px rgba(0,0,0,0.8)' }}>
-              <span style={{ color: '#F5E663', fontWeight: '900', fontSize: '0.62rem', padding: '0 4px', whiteSpace: 'nowrap' }}>{myBest.name}</span>
-              {myBest.cards.map((c, i) => <PlayingCard key={i} cardString={c} width="16px" height="22px" />)}
-            </div>
-          )}
           {/* Holder estilo ClubGG: bandeja oscura con las cartas en abanico */}
           <div style={{
             display: 'flex', alignItems: 'flex-end',
@@ -1694,14 +1762,16 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
           )}
         </div>,
         document.body
+        )}
+        </>
         );
       })()}
 
       {/* PANEL DE APUESTAS */}
       <div ref={actionPanelRef} className="action-panel" style={{ position: 'absolute', bottom: isMobile ? 0 : '20px', right: isMobile ? 0 : '20px', left: isMobile ? 0 : 'auto', zIndex: 100, display: 'flex', flexDirection: 'column', gap: isMobile ? '6px' : '8px', width: isMobile ? '100%' : '360px', padding: isMobile ? '8px 10px calc(8px + env(safe-area-inset-bottom))' : '0', background: isMobile ? '#0B1220' : 'transparent', borderTop: isMobile ? '2px solid #2d3748' : 'none', borderRadius: isMobile ? '14px 14px 0 0' : '0' }}>
 
-        {isHandInProgress && !isBroke && mySeatIndex !== -1 && !isSpectatorMode && (
-          <div style={{ display: 'flex', gap: '4px', justifyContent: isMobile ? 'center' : 'flex-end', flexWrap: isMobile ? 'nowrap' : 'wrap' }}>
+        {!isMobile && isHandInProgress && !isBroke && mySeatIndex !== -1 && !isSpectatorMode && (
+          <div style={{ display: 'flex', gap: '4px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
             <button onClick={() => { setRaiseAmount(Math.max(Math.floor(state.pot * 0.33), minValidRaise)); setShowManualBet(true); }} style={{ flex: 1, padding: isMobile ? '8px 0' : '6px 0', background: '#1B1C24', color: '#aaa', border: '1px solid #333', borderRadius: '5px', cursor: 'pointer', fontSize: isMobile ? '0.7rem' : '0.75rem' }}>33%</button>
             <button onClick={() => { setRaiseAmount(Math.max(Math.floor(state.pot * 0.50), minValidRaise)); setShowManualBet(true); }} style={{ flex: 1, padding: isMobile ? '8px 0' : '6px 0', background: '#1B1C24', color: '#aaa', border: '1px solid #333', borderRadius: '5px', cursor: 'pointer', fontSize: isMobile ? '0.7rem' : '0.75rem' }}>50%</button>
             <button onClick={() => { setRaiseAmount(Math.max(Math.floor(state.pot * 0.75), minValidRaise)); setShowManualBet(true); }} style={{ flex: 1, padding: isMobile ? '8px 0' : '6px 0', background: '#1B1C24', color: '#aaa', border: '1px solid #333', borderRadius: '5px', cursor: 'pointer', fontSize: isMobile ? '0.7rem' : '0.75rem' }}>75%</button>
@@ -1714,8 +1784,48 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             <button onClick={() => setRaiseAmount(prev => Math.max(minValidRaise, prev - (state.bigBlind || 1)))} style={{ width: isMobile ? '32px' : '25px', height: isMobile ? '32px' : '25px', background: '#333', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>-</button>
             <input type="range" value={raiseAmount} onChange={e => { setRaiseAmount(Number(e.target.value)); setShowManualBet(true); }} min={minValidRaise} step={state.bigBlind || 1} max={me ? me.chips + me.currentBet : 100} disabled={!isMyTurn} style={{ flex: 1, accentColor: '#D4AF37' }} />
             <button onClick={() => setRaiseAmount(prev => Math.min(me ? me.chips + me.currentBet : 100, prev + (state.bigBlind || 1)))} style={{ width: isMobile ? '32px' : '25px', height: isMobile ? '32px' : '25px', background: '#333', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>+</button>
-            <input type="number" value={raiseAmount} onChange={e => { setRaiseAmount(Number(e.target.value)); setShowManualBet(true); }} style={{ width: isMobile ? '58px' : '60px', background: '#1B1C24', color: '#fff', border: '1px solid #333', padding: '5px', borderRadius: '4px', textAlign: 'center', fontWeight: 'bold' }} />
+            {!isMobile ? (
+              <input type="number" value={raiseAmount} onChange={e => { setRaiseAmount(Number(e.target.value)); setShowManualBet(true); }} style={{ width: isMobile ? '58px' : '60px', background: '#1B1C24', color: '#fff', border: '1px solid #333', padding: '5px', borderRadius: '4px', textAlign: 'center', fontWeight: 'bold' }} />
+            ) : (
+              <button disabled={!isMyTurn} onClick={() => { playSound('chipBet'); action('raise', actualRaiseAmount); }} style={{ padding: '7px 12px', background: isMyTurn ? 'linear-gradient(180deg, #e2b04a, #b48521)' : '#1a1a1a', color: isMyTurn ? '#000' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: '0.78rem', cursor: isMyTurn ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}>
+                {toCall > 0 ? `Subir ${actualRaiseAmount}` : `Apostar ${actualRaiseAmount}`}
+              </button>
+            )}
           </div>
+        )}
+
+        {isMobile && isHandInProgress && !isBroke && mySeatIndex !== -1 && !isSpectatorMode && (
+          <>
+          {/* 🔥 CLUBGG (refs 4-dic): barra de acciones en 2 columnas —
+              izquierda: No ir + Pasar/Igualar; derecha: subidas rápidas
+              (Pot / 75% / 50% / 33% / All-In) con monto EXACTO como ClubGG
+              (75% del bote 12 → "Apostar 9", 50% → 6, 33% → 3.96 ✓) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound('fold'); action('fold'); }} style={{ flex: 1, padding: '10px 0', minHeight: '52px', background: isMyTurn ? '#3a4150' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.95rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>No ir</button>
+              <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound(toCall > 0 ? 'call' : 'check'); action(toCall > 0 ? 'call' : 'check'); }} style={{ flex: 1, padding: '10px 0', minHeight: '52px', background: isMyTurn ? 'linear-gradient(180deg, #ffffff, #cfcfcf)' : '#1a1a1a', color: isMyTurn ? '#111' : '#444', border: 'none', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.95rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>
+                {toCall > 0 ? `Igualar ${toCall}` : 'Pasar'}
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              {[
+                { label: 'Pot', amt: state.pot + toCall * 2 },
+                { label: '75%', amt: Math.ceil(toCall + (state.pot + toCall) * 0.75) },
+                { label: '50%', amt: Math.ceil(toCall + (state.pot + toCall) * 0.5) },
+                { label: '33%', amt: Math.ceil(toCall + (state.pot + toCall) * 0.33) },
+                { label: 'All-In', amt: me ? me.chips + me.currentBet : 0 },
+              ].filter(o => o.label === 'All-In' || (o.amt >= minValidRaise && o.amt <= (me ? me.chips + me.currentBet : 0))).map((opt, oi) => {
+                const sendAmt = Math.min(opt.amt, me ? me.chips + me.currentBet : opt.amt);
+                return (
+                  <button key={oi} className="action-btn" disabled={!isMyTurn} onClick={() => { setRaiseAmount(sendAmt); playSound('chipBet'); action('raise', sendAmt); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', padding: '6px 10px', background: isMyTurn ? (opt.label === 'All-In' ? 'linear-gradient(180deg, #e2b04a, #b48521)' : '#141B28') : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: opt.label === 'All-In' ? 'none' : '1px solid #2d3748', borderRadius: '8px', cursor: isMyTurn ? 'pointer' : 'not-allowed', fontSize: '0.72rem', fontWeight: 'bold' }}>
+                    <span style={{ color: opt.label === 'All-In' ? (isMyTurn ? '#000' : '#444') : (isMyTurn ? '#9fb3c8' : '#444'), fontSize: '0.66rem' }}>{opt.label}</span>
+                    <span style={{ color: opt.label === 'All-In' ? (isMyTurn ? '#000' : '#444') : (isMyTurn ? '#F5E663' : '#444') }}>{opt.label === 'All-In' ? 'ALL-IN' : (toCall > 0 ? `Subir a ${sendAmt}` : `Apostar ${sendAmt}`)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          </>
         )}
 
         <div style={{ display: 'flex', gap: isMobile ? '6px' : '8px' }}>
@@ -1727,7 +1837,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
             <span style={{ color: '#ef4444', fontWeight: 'bold', width: '100%', textAlign: 'center', background: '#0B1220', padding: '15px', borderRadius: '8px' }}>Sin fichas - Eliminado</span>
           ) : !isHandInProgress ? (
             <span style={{ color: '#888', fontWeight: 'bold', width: '100%', textAlign: 'center', background: '#0B1220', padding: '15px', borderRadius: '8px' }}>Esperando nueva mano...</span>
-          ) : (
+          ) : !isMobile ? (
             <>
               <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound('fold'); action('fold'); }} style={{ flex: 1, padding: isMobile ? '14px 0' : '15px 0', minHeight: isMobile ? '48px' : undefined, background: isMyTurn ? 'linear-gradient(180deg, #d32f2f 0%, #b71c1c 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>Pasar</button>
               <button className="action-btn" disabled={!isMyTurn} onClick={() => { playSound(toCall > 0 ? 'call' : 'check'); action(toCall > 0 ? 'call' : 'check'); }} style={{ flex: 1.4, padding: isMobile ? '14px 0' : '15px 0', minHeight: isMobile ? '48px' : undefined, background: isMyTurn ? 'linear-gradient(180deg, #1976d2 0%, #0d47a1 100%)' : '#1a1a1a', color: isMyTurn ? '#fff' : '#444', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: isMobile ? '0.95rem' : '1rem', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}>
@@ -1737,7 +1847,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
                 {toCall > 0 ? `Subir a ${actualRaiseAmount}` : `Apostar ${actualRaiseAmount}`}
               </button>
             </>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -1973,7 +2083,7 @@ export default function PokerTable({ user, onExit, tableConfig, onMinimize, isFo
       {/* 🔥 TIENDA: botón + selector de emojis (solo los comprados).
           En escritorio se coloca a la IZQUIERDA del panel de acciones para no
           tapar el botón de All-In; en móvil queda sobre el panel. */}
-      <div style={{ position: 'fixed', bottom: isMobile ? '170px' : '30px', right: isMobile ? '14px' : '420px', zIndex: 9501 }}>
+      <div style={{ position: 'fixed', bottom: isMobile ? panelH + 24 : '30px', right: isMobile ? '14px' : '420px', zIndex: 9501 }}>
         {showEmotePicker && (
           <div style={{ position: 'absolute', bottom: '55px', right: 0, background: '#1a1d24', border: '1px solid #2d3748', borderRadius: '12px', padding: '10px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', boxShadow: '0 10px 30px rgba(0,0,0,0.8)', animation: 'settingsPop 0.2s ease-out' }}>
             {ownedEmotes.length === 0 ? (
